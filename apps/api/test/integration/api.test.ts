@@ -291,17 +291,17 @@ describe("previews and exports", () => {
     return { projectId: p.id as string, clipId: clip!.id as string };
   }
 
-  it("shows a preview URL only for a verified preview of the current revision", async () => {
+  it("shows the latest verified preview with its revision and flags it stale after edits", async () => {
     const a = await signup("previewer");
     const { projectId, clipId } = await seedClip(a);
     const key1 = `orgs/${a.orgId}/clips/${clipId}/preview-r1.mp4`;
     await sql`UPDATE clips SET preview_state='READY', preview=${sql.json({ revision: 1, object_key: key1, width: 540, height: 960 })} WHERE id=${clipId}`;
     let c = (await a.req("GET", `/v1/projects/${projectId}/clips`)).json().items[0];
-    expect(c.preview).toBeNull(); // stale: revision 1 != current 2
+    expect(c.preview).toMatchObject({ revision: 1, stale: true }); // rendered from revision 1, clip is at 2
     expect(JSON.stringify(c)).not.toContain("object_key");
     await sql`UPDATE clips SET preview=${sql.json({ revision: 2, object_key: key1.replace("r1", "r2"), width: 540, height: 960 })} WHERE id=${clipId}`;
     c = (await a.req("GET", `/v1/clips/${clipId}`)).json();
-    expect(c.preview).toMatchObject({ revision: 2, width: 540, height: 960 });
+    expect(c.preview).toMatchObject({ revision: 2, width: 540, height: 960, stale: false });
     expect(c.preview.url).toContain("/storage/objects/");
     await sql`UPDATE clips SET preview_state='FAILED', preview=${sql.json({ error: { message: "boom" } })} WHERE id=${clipId}`;
     c = (await a.req("GET", `/v1/clips/${clipId}`)).json();
@@ -374,6 +374,159 @@ describe("previews and exports", () => {
     expect((await owner.req("DELETE", `/v1/projects/${projectId}`)).statusCode).toBeLessThan(300);
     const gone = await app.inject({ method: "GET", url: ready.downloads.mp4.url.replace(/^.*\/storage\//, "/storage/") });
     expect(gone.statusCode).toBe(404);
+  });
+});
+
+describe("EDIT-01 / EDIT-02 reversible editor", () => {
+  const words = [
+    { id: "w000001", source_start_us: 10_000_000, source_end_us: 10_500_000, text_original: "Hello", text_corrected: null, language: "en", speaker_id: null, confidence: 0.9 },
+    { id: "w000002", source_start_us: 30_000_000, source_end_us: 30_400_000, text_original: "world.", text_corrected: null, language: "en", speaker_id: null, confidence: 0.9 },
+  ];
+  async function seedEditable(c: Client) {
+    const assetId = await readyAsset(c);
+    const p = (await c.req("POST", "/v1/projects", { asset_id: assetId, recipe }, { "idempotency-key": key() })).json();
+    await sql`UPDATE projects SET state = 'READY' WHERE id = ${p.id}`;
+    const wordsKey = `orgs/${c.orgId}/assets/${assetId}/transcripts/t.json`;
+    const { mkdirSync, writeFileSync, readFileSync } = await import("node:fs");
+    const { dirname } = await import("node:path");
+    const file = join(storageDir, "objects", ...wordsKey.split("/"));
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ schema_version: 1, language: "en", provider: "faster-whisper", model: "tiny", words }));
+    const [run] = await sql`INSERT INTO analysis_runs (organization_id, project_id, attempt, versions, input_hash, status)
+                            VALUES (${c.orgId}, ${p.id}, 1, '{}', 'h', 'SUCCEEDED') RETURNING id`;
+    const [tv] = await sql`INSERT INTO transcript_versions (organization_id, analysis_run_id, language, words_object_key, word_count, checksum)
+                           VALUES (${c.orgId}, ${run!.id}, 'en', ${wordsKey}, 2, 'c') RETURNING id`;
+    const [clip] = await sql`INSERT INTO clips (organization_id, project_id, title, rank, score, score_method, explanation, source_start_us, source_end_us, transcript_version_id)
+                             VALUES (${c.orgId}, ${p.id}, 'Two spans', 0, 70, 'baseline-v1', 'Baseline rules: test.', 10000000, 40000000, ${tv!.id}) RETURNING id`;
+    const { fixturesDir } = await import("@ulixes/contracts");
+    const comp = { ...JSON.parse(readFileSync(join(fixturesDir, "compositions/two-span.json"), "utf8")), revision: 1, source_asset_id: assetId, transcript_version_id: tv!.id };
+    await sql`INSERT INTO clip_revisions (organization_id, clip_id, revision, composition, content_hash, operation_type)
+              VALUES (${c.orgId}, ${clip!.id}, 1, ${sql.json(comp)}, 'h1', 'initial')`;
+    return { projectId: p.id as string, clipId: clip!.id as string, comp };
+  }
+  const opId = () => `op-${crypto.randomUUID()}`;
+
+  it("EDIT-01: two edits on the same base revision — exactly one wins, the other gets 409 with the current revision", async () => {
+    const a = await signup("editor-a");
+    const { clipId } = await seedEditable(a);
+    const fix = { operation_id: opId(), base_revision: 1, type: "caption.replace_text", payload: { word_id: "w000001", text: "Hi" } };
+    const cut = { operation_id: opId(), base_revision: 1, type: "timeline.trim", payload: { span_id: "span-a", source_start_us: 12_000_000, source_end_us: 20_000_000 } };
+    const [r1, r2] = await Promise.all([a.req("POST", `/v1/clips/${clipId}/operations`, fix), a.req("POST", `/v1/clips/${clipId}/operations`, cut)]);
+    const codes = [r1.statusCode, r2.statusCode].sort();
+    expect(codes).toEqual([200, 409]);
+    const [won, lost] = r1.statusCode === 200 ? [r1, r2] : [r2, r1];
+    expect(lost.json()).toMatchObject({ code: "revision.conflict", details: { current_revision: 2, base_revision: 1 } });
+    const clip = won.json();
+    expect(clip).toMatchObject({ current_revision: 2, applied_revision: 2, replayed: false, preview_state: "PENDING" });
+    const losingType = won === r1 ? "timeline.trim" : "caption.replace_text";
+    expect(clip.revisions[0]).toMatchObject({ revision: 2, base_revision: 1, operation_type: won === r1 ? "caption.replace_text" : "timeline.trim" });
+    // the losing edit left no trace
+    if (losingType === "timeline.trim") expect(clip.composition.spans[0].source_start_us).toBe(10_000_000);
+    else expect(clip.composition.captions.overrides).toEqual({});
+
+    // replay of the winner is idempotent; reusing its ID for another edit is refused
+    const winnerBody = won === r1 ? fix : cut;
+    const replay = await a.req("POST", `/v1/clips/${clipId}/operations`, winnerBody);
+    expect(replay.json()).toMatchObject({ applied_revision: 2, replayed: true, current_revision: 2 });
+    const reuse = await a.req("POST", `/v1/clips/${clipId}/operations`, { ...winnerBody, payload: { word_id: "w000002", text: "x" }, type: "caption.replace_text" });
+    expect(reuse.statusCode).toBe(409);
+    expect(reuse.json().code).toBe("operation.id_reused");
+    const jobs = await sql`SELECT input FROM jobs WHERE resource_id = ${clipId} AND type = 'clip.preview'`;
+    expect(jobs.map((j) => j.input.revision)).toEqual([2]);
+  });
+
+  it("EDIT-02: correction, cut, reorder, crop, style, gain; undo/redo/restore as new revisions; validation errors", async () => {
+    const a = await signup("editor-b");
+    const { clipId, comp } = await seedEditable(a);
+    let rev = 1;
+    const edit = async (type: string, payload: object, expectStatus = 200) => {
+      const r = await a.req("POST", `/v1/clips/${clipId}/operations`, { operation_id: opId(), base_revision: rev, type, payload });
+      expect(r.statusCode, r.body).toBe(expectStatus);
+      if (r.statusCode === 200) rev = r.json().current_revision;
+      return r.json();
+    };
+    await edit("caption.replace_text", { word_id: "w000002", text: "World!" });
+    let c = await edit("timeline.remove_span", { source_start_us: 14_000_000, source_end_us: 16_000_000 });
+    expect(c.composition.spans.map((s: { id: string }) => s.id)).toEqual(["span-a", "span-a-s2", "span-b"]);
+    expect(c.composition.expected_output_duration_us).toBe(18_000_000);
+    c = await edit("timeline.reorder", { span_ids: ["span-b", "span-a", "span-a-s2"] });
+    c = await edit("crop.set_keyframe", { span_id: "span-b", keyframe: { source_time_us: 30_000_000, x: 0.5, y: 0, width: 0.31640625, height: 1 } });
+    c = await edit("caption.set_style", { style: { ...comp.captions.style, font_size_px: 72, fill: "#FFE600" } });
+    c = await edit("audio.set_gain", { gain_db: -6 });
+    expect(rev).toBe(7);
+    expect(c.history).toEqual({ undo_to: 6, redo_to: null });
+
+    // validation: useful errors, nothing written
+    expect((await edit("timeline.remove_span", { source_start_us: 0, source_end_us: 60_000_000 }, 422)).code).toBe("timeline.empty");
+    expect((await edit("caption.replace_text", { word_id: "w999999", text: "x" }, 422)).code).toBe("caption.unknown_word");
+    expect((await edit("timeline.reorder", { span_ids: ["span-b"] }, 422)).code).toBe("reorder.not_permutation");
+    expect((await edit("timeline.trim", { span_id: "span-b", source_start_us: 30_000_000, source_end_us: 70_000_000 }, 422)).code).toBe("span.out_of_bounds");
+    expect((await edit("audio.set_gain", { gain_db: 99 }, 422)).code).toBe("operation.invalid");
+    expect((await edit("revision.redo", {}, 409)).code).toBe("history.nothing_to_redo");
+    const stale = await a.req("POST", `/v1/clips/${clipId}/operations`, { operation_id: opId(), base_revision: 3, type: "audio.set_gain", payload: { gain_db: 0 } });
+    expect(stale.json()).toMatchObject({ code: "revision.conflict", details: { current_revision: 7 } });
+
+    // undo twice, redo once: each is a new revision whose content equals an earlier one
+    const contentOf = async (r: number) => {
+      const [row] = await sql`SELECT composition FROM clip_revisions WHERE clip_id = ${clipId} AND revision = ${r}`;
+      const { revision: _r, ...rest } = row!.composition;
+      return rest;
+    };
+    c = await edit("revision.undo", {});
+    expect(c.current_revision).toBe(8);
+    expect(await contentOf(8)).toEqual(await contentOf(6));
+    expect(c.history).toEqual({ undo_to: 5, redo_to: 7 });
+    c = await edit("revision.undo", {});
+    expect(await contentOf(9)).toEqual(await contentOf(5));
+    c = await edit("revision.redo", {});
+    expect(await contentOf(10)).toEqual(await contentOf(6));
+    expect(c.history).toEqual({ undo_to: 5, redo_to: 7 });
+    expect(c.revisions[0]).toMatchObject({ revision: 10, operation_type: "revision.redo", restored_from: 6, base_revision: 9 });
+
+    // explicit restore of the original; historical revisions are untouched
+    const r = await a.req("POST", `/v1/clips/${clipId}/restore`, { operation_id: opId(), base_revision: 10, revision: 1 });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(await contentOf(11)).toEqual(await contentOf(1));
+    expect(r.json().history).toEqual({ undo_to: 6, redo_to: null }); // revision 10 has the content of 6
+    expect((await sql`SELECT count(*)::int AS n FROM clip_revisions WHERE clip_id = ${clipId}`)[0]!.n).toBe(11);
+    await expect(sql`UPDATE clip_revisions SET content_hash = 'x' WHERE clip_id = ${clipId} AND revision = 1`).rejects.toThrow();
+
+    // reload: GET returns the persisted state
+    const reloaded = (await a.req("GET", `/v1/clips/${clipId}`)).json();
+    expect(reloaded).toMatchObject({ current_revision: 11, source: { width: 1920, height: 1080, duration_us: 60_000_000 } });
+    expect(reloaded.composition.revision).toBe(11);
+    const previews = await sql`SELECT input FROM jobs WHERE resource_id = ${clipId} AND type = 'clip.preview' ORDER BY created_at`;
+    expect(previews.map((j) => j.input.revision)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  });
+
+  it("EXPORT-01: an edit after an export is queued does not change what the export renders", async () => {
+    const a = await signup("editor-c");
+    const { clipId } = await seedEditable(a);
+    const e = (await a.req("POST", `/v1/clips/${clipId}/exports`, { revision: 1 }, { "idempotency-key": key() })).json();
+    const r = await a.req("POST", `/v1/clips/${clipId}/operations`, { operation_id: opId(), base_revision: 1, type: "audio.set_gain", payload: { gain_db: 3 } });
+    expect(r.json().current_revision).toBe(2);
+    expect((await a.req("GET", `/v1/exports/${e.id}`)).json().revision).toBe(1);
+    const [job] = await sql`SELECT input FROM jobs WHERE resource_id = ${e.id}`;
+    expect(job!.input.revision).toBe(1);
+  });
+
+  it("viewers cannot edit, other tenants get 404, deleted projects cannot be edited", async () => {
+    const owner = await signup("editor-own");
+    const viewer = await signup("editor-view");
+    const other = await signup("editor-other");
+    const { clipId, projectId } = await seedEditable(owner);
+    const body = () => ({ operation_id: opId(), base_revision: 1, type: "audio.set_gain", payload: { gain_db: 1 } });
+    const vEmail = (viewer as unknown as { email: string }).email;
+    expect((await owner.req("POST", "/v1/orgs/current/members", { email: vEmail, role: "viewer" })).statusCode).toBe(201);
+    viewer.orgId = owner.orgId;
+    expect((await viewer.req("GET", `/v1/clips/${clipId}`)).statusCode).toBe(200);
+    expect((await viewer.req("POST", `/v1/clips/${clipId}/operations`, body())).statusCode).toBe(403);
+    expect((await viewer.req("POST", `/v1/clips/${clipId}/restore`, { operation_id: opId(), base_revision: 1, revision: 1 })).statusCode).toBe(403);
+    const leak = await other.req("POST", `/v1/clips/${clipId}/operations`, body());
+    expect(leak.statusCode).toBe(404);
+    expect(leak.body).not.toContain("revision");
+    await owner.req("DELETE", `/v1/projects/${projectId}`);
+    expect((await owner.req("POST", `/v1/clips/${clipId}/operations`, body())).statusCode).toBe(404);
   });
 });
 

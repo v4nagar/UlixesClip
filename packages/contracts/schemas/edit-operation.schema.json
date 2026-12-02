@@ -9,7 +9,7 @@
     "operation_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$" },
     "base_revision": { "type": "integer", "minimum": 1 },
     "type": {
-      "enum": ["caption.replace_text", "caption.set_style", "caption.set_enabled", "timeline.trim", "timeline.remove_span", "timeline.reorder", "crop.set_keyframe", "audio.set_gain", "revision.restore"]
+      "enum": ["caption.replace_text", "caption.set_style", "caption.set_enabled", "timeline.trim", "timeline.remove_span", "timeline.reorder", "crop.set_keyframe", "audio.set_gain", "revision.restore", "revision.undo", "revision.redo"]
     },
     "payload": { "type": "object" }
   },
@@ -99,6 +99,12 @@
           "type": "object", "additionalProperties": false, "required": ["gain_db"],
           "properties": { "gain_db": { "type": "number", "minimum": -30, "maximum": 12 } }
         }
+      }
+    },
+    {
+      "properties": {
+        "type": { "enum": ["revision.undo", "revision.redo"] },
+        "payload": { "type": "object", "additionalProperties": false, "maxProperties": 0, "description": "Target is derived by the server from revision history." }
       }
     },
     {

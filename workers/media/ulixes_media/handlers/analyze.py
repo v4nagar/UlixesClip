@@ -1,7 +1,7 @@
 """project.analyze: transcribe the selected interval and produce clip suggestions.
 
-Stages (project.state): ANALYZING (audio + ASR) -> CURATING (candidates, compositions) -> READY.
-Rendered previews arrive with M3; clips are created with preview_state PENDING.
+Stages (project.state): ANALYZING (audio + ASR) -> CURATING (candidates, compositions) -> PREVIEWING -> READY.
+Clips are created with preview_state PENDING and one clip.preview job each.
 Cancellation and deletion win over late completion: every commit re-checks the project row under lock.
 """
 from __future__ import annotations

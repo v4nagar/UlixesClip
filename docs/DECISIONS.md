@@ -118,3 +118,27 @@ idempotency operation name). A cache key of tenant, composition, source SHA-256,
 identical request reuse a verified render via a checksum-verified copy (`reused_from`). Cancel or project deletion wins: the worker re-checks
 the export under lock before publishing and discards its output. Files live at `orgs/<org>/exports/<id>/<title-slug>.{mp4,srt,vtt}` and are
 served through signed URLs with `content-disposition: attachment`.
+
+## D-020 — Undo/redo are server-side revisions derived from immutable history (2026-12-03)
+Every edit, including undo, redo and restore, is a new `clip_revisions` row; history is never rewritten, so export snapshots
+stay valid. Each revision records `base_revision`, `restored_from` and the validated `operation`. `replayHistory` (TypeScript,
+`packages/timeline`) replays that log into classic undo/redo stacks: edits and explicit restores push and clear redo, while undo and redo
+move between the stacks. The API computes the target, so every browser and teammate sees the same Undo/Redo meaning, and the
+editor's buttons are just `revision.undo` / `revision.redo` operations (added to the operation schema with an empty payload).
+An explicit restore is an ordinary, undoable edit.
+
+## D-021 — Edits use compare-and-swap; the client queue never hides unsaved work (2026-12-03)
+`POST /v1/clips/:id/operations` locks the clip row and requires `base_revision` = current revision. Otherwise it returns 409
+`revision.conflict` with the current revision, who saved it and when. `operation_id` is unique per clip: replaying it returns
+the revision it produced, and reusing it for a different edit returns 409. Failed validation returns 422 with a user-facing message.
+The editor sends one edit at a time from a queue. An operation's ID and base are fixed on first send, so a retry after a lost response
+replays instead of applying twice. Being offline keeps the queue and retries every 5 s and on the `online` event. A conflict stops the queue and offers
+"reapply on latest" (new IDs, re-validated by the server) or "discard". A 422 drops that edit and those queued after it, since they were
+made on top of it. There is no automatic merge of timeline edits. Leaving the page with queued edits triggers the browser's warning.
+
+## D-022 — Previews follow the latest revision and say which one they show (2026-12-03)
+Each edit sets `preview_state = PENDING` and queues `clip.preview` for the new revision. The worker skips a job whose revision is
+no longer current, and at commit it discards a render whose clip was edited meanwhile, so an older render can never replace a newer
+one. A failed render keeps the last good preview. The API always returns the latest verified preview with its revision and
+`stale: true` when the clip has moved on. The editor dims a stale preview, labels it "Showing revision N · rendering revision M",
+and only seeks it from the transcript when it matches the current revision. Every revision is rendered once (no content-hash reuse yet).

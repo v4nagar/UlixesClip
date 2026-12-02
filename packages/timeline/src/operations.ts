@@ -62,7 +62,9 @@ export function applyOperation(current: Composition, op: EditOperation, ctx: App
       setKeyframe(next, p.span_id, p.keyframe);
       break;
     case "revision.restore":
-      throw new TimelineError("operation.unsupported_here", "revision.restore must be resolved by the API with revision history");
+    case "revision.undo":
+    case "revision.redo":
+      throw new TimelineError("operation.unsupported_here", `${op.type} must be resolved by the API with revision history`);
     default:
       throw new TimelineError("operation.unknown", `unknown operation ${(op as { type: string }).type}`);
   }

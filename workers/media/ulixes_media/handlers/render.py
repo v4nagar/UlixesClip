@@ -100,9 +100,15 @@ def handle_preview(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbea
         with conn.transaction(), conn.cursor() as cur:
             finish(cur, job, "SUCCEEDED", result={"already_ready": True})
         return
+    if row["current_revision"] != revision:
+        # An edit landed after this job was queued; the newer revision has its own preview job.
+        with conn.transaction(), conn.cursor() as cur:
+            finish(cur, job, "SUCCEEDED", result={"superseded_by": row["current_revision"]})
+        return
     with conn.transaction():
-        conn.execute("UPDATE clips SET preview_state='RENDERING', updated_at=now() WHERE organization_id=%s AND id=%s AND deleted_at IS NULL",
-                     (org, clip_id))
+        conn.execute("""UPDATE clips SET preview_state='RENDERING', updated_at=now()
+                        WHERE organization_id=%s AND id=%s AND deleted_at IS NULL AND current_revision=%s""",
+                     (org, clip_id, revision))
     work = cfg.object_path(f"orgs/{org}/clips/{clip_id}/.work-{job.id}")
     try:
         plan = render.compile_plan(row["composition"], _source(cfg, row), _words(cfg, row), preset="preview")
@@ -120,6 +126,10 @@ def handle_preview(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbea
             if c["deleted_at"] is not None or c["pdel"] is not None or c["state"] not in ALIVE_PROJECT:
                 finish(cur, job, "CANCELED", result={"reason": "deleted or canceled during render"})
                 return
+            if c["current_revision"] != revision:
+                # Edited while rendering: never let an older render replace the preview of a newer revision.
+                finish(cur, job, "SUCCEEDED", result={"superseded_by": c["current_revision"]})
+                return
             os.replace(out, final)
             preview = {"revision": revision, "object_key": key, "renderer_version": render.RENDERER_VERSION,
                        "sha256": _sha256(final), **checks}
@@ -136,9 +146,13 @@ def handle_preview(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbea
 
 
 def _preview_failed(conn: psycopg.Connection, job: Job, project_id: str, error: dict[str, Any], finish_job: bool = True) -> None:
+    """Marks the clip's preview FAILED only if the failed revision is still current; the last good render is kept (as stale)."""
+    revision = int(job.input.get("revision", 0))
     with conn.transaction(), conn.cursor() as cur:
-        cur.execute("UPDATE clips SET preview_state='FAILED', preview=%s, updated_at=now() WHERE organization_id=%s AND id=%s AND deleted_at IS NULL",
-                    (Jsonb({"error": error}), job.organization_id, job.resource_id))
+        cur.execute(
+            """UPDATE clips SET preview_state='FAILED', preview = COALESCE(preview, '{}'::jsonb) || %s, updated_at=now()
+               WHERE organization_id=%s AND id=%s AND deleted_at IS NULL AND current_revision=%s""",
+            (Jsonb({"error": {**error, "revision": revision}}), job.organization_id, job.resource_id, revision))
         _settle_project(cur, job.organization_id, project_id)
         if finish_job:
             finish(cur, job, "FAILED", error={**error, "retryable": False})

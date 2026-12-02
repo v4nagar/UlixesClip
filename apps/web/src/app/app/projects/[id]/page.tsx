@@ -324,6 +324,12 @@ export default function ProjectPage() {
                   <button className="btn" onClick={() => playClip(c)} disabled={!asset?.media?.proxy}>
                     {playing === c.id ? "Playing…" : "▶ Play range"}
                   </button>
+                  {p.state === "READY" && (
+                    <Link className="btn" href={`/app/clips/${c.id}`}>
+                      ✎ {canEdit ? "Edit" : "Open"}
+                    </Link>
+                  )}
+                  {c.current_revision > 1 && <span className="badge">r{c.current_revision}</span>}
                 </div>
                 <p className="sub" style={{ margin: 0 }}>{c.explanation}</p>
                 {clipText(c) && <blockquote className="clip-text">{clipText(c)}</blockquote>}

@@ -352,3 +352,74 @@ def test_preview_failure_is_reported_and_project_still_settles(db, dbcfg, media_
     c = clips(db, org, pid)
     assert p["state"] == "READY" and p["stage_detail"]["previews_failed"] == len(c) >= 1
     assert c[0]["preview_state"] == "FAILED" and "verification" in c[0]["preview"]["error"]["message"]
+
+
+def add_revision(db, org, clip_id, mutate):
+    """Simulates the API's committed edit: revision N+1, preview PENDING, preview job queued (API behaviour is tested in apps/api)."""
+    cur = db.execute("SELECT current_revision FROM clips WHERE organization_id=%s AND id=%s", (org, clip_id)).fetchone()["current_revision"]
+    comp = db.execute("SELECT composition FROM clip_revisions WHERE organization_id=%s AND clip_id=%s AND revision=%s",
+                      (org, clip_id, cur)).fetchone()["composition"]
+    comp = {**comp, "revision": cur + 1}
+    mutate(comp)
+    db.execute("""INSERT INTO clip_revisions (organization_id, clip_id, revision, composition, content_hash, operation_type, base_revision)
+                  VALUES (%s,%s,%s,%s,'h','caption.replace_text',%s)""", (org, clip_id, cur + 1, json.dumps(comp), cur))
+    db.execute("UPDATE clips SET current_revision=%s, preview_state='PENDING' WHERE organization_id=%s AND id=%s", (cur + 1, org, clip_id))
+    db.execute("""INSERT INTO jobs (organization_id, operation_id, type, resource_id, state, input, input_hash)
+                  VALUES (%s,%s,'clip.preview',%s,'QUEUED',%s,'h')""",
+               (org, f"clip.preview:{clip_id}:{cur + 1}", clip_id, json.dumps({"revision": cur + 1})))
+    return cur + 1
+
+
+def test_edited_clip_previews_newest_revision_and_never_regresses(db, dbcfg, media_dir, monkeypatch):
+    from ulixes_media import render
+    org, pid, c = ready_clip(db, dbcfg, media_dir)
+    assert c["preview"]["revision"] == 1
+    words_key = db.execute("SELECT words_object_key FROM transcript_versions WHERE id=%s", (c["transcript_version_id"],)).fetchone()["words_object_key"]
+    word = json.loads(dbcfg.object_path(words_key).read_text("utf8"))["words"][0]["id"]
+
+    # Revision 2 is edited again while its preview renders: the finished rev-2 render must not replace anything.
+    r2 = add_revision(db, org, c["id"], lambda comp: comp["captions"]["overrides"].update({word: "Edited"}))
+    real = render.execute
+
+    def edit_during(cfg, plan, work, on_progress, timeout=None):
+        out = real(cfg, plan, work, on_progress) if timeout is None else real(cfg, plan, work, on_progress, timeout)
+        add_revision(db, org, c["id"], lambda comp: comp["captions"]["overrides"].update({word: "Again"}))
+        return out
+
+    monkeypatch.setattr(render, "execute", edit_during)
+    assert run_one(dbcfg, db, ["clip.preview"])
+    monkeypatch.setattr(render, "execute", real)
+    row = db.execute("SELECT * FROM clips WHERE id=%s", (c["id"],)).fetchone()
+    assert row["current_revision"] == 3 and row["preview"]["revision"] == 1 and row["preview_state"] == "PENDING"
+    j2 = db.execute("SELECT state, result FROM jobs WHERE operation_id=%s", (f"clip.preview:{c['id']}:{r2}",)).fetchone()
+    assert j2["state"] == "SUCCEEDED" and j2["result"]["superseded_by"] == 3
+    assert not dbcfg.object_path(f"orgs/{org}/clips/{c['id']}/preview-r2.mp4").exists()
+
+    # Revision 3 renders and becomes the preview; the old render file stays for exports/history.
+    assert run_one(dbcfg, db, ["clip.preview"])
+    row = db.execute("SELECT * FROM clips WHERE id=%s", (c["id"],)).fetchone()
+    assert row["preview_state"] == "READY" and row["preview"]["revision"] == 3
+
+    # A queued job for an older revision is skipped without rendering.
+    db.execute("""INSERT INTO jobs (organization_id, operation_id, type, resource_id, state, input, input_hash)
+                  VALUES (%s,%s,'clip.preview',%s,'QUEUED',%s,'h')""", (org, f"clip.preview:{c['id']}:old", c["id"], json.dumps({"revision": 2})))
+    assert run_one(dbcfg, db, ["clip.preview"])
+    assert db.execute("SELECT preview FROM clips WHERE id=%s", (c["id"],)).fetchone()["preview"]["revision"] == 3
+
+
+def test_failed_preview_of_an_edit_keeps_the_last_good_render(db, dbcfg, media_dir, monkeypatch):
+    from ulixes_media import render
+    from ulixes_media.media import MediaError
+    org, pid, c = ready_clip(db, dbcfg, media_dir)
+    add_revision(db, org, c["id"], lambda comp: comp["audio"].update({"gain_db": -3}))
+
+    def broken(*a, **k):
+        raise MediaError("render.verification_failed", "The rendered file failed verification: test")
+
+    monkeypatch.setattr(render, "verify", broken)
+    assert run_one(dbcfg, db, ["clip.preview"])
+    row = db.execute("SELECT * FROM clips WHERE id=%s", (c["id"],)).fetchone()
+    assert row["preview_state"] == "FAILED"
+    assert row["preview"]["revision"] == 1 and row["preview"]["object_key"].endswith("preview-r1.mp4")
+    assert row["preview"]["error"]["revision"] == 2
+    assert project(db, org, pid)["state"] == "READY"

@@ -15,7 +15,9 @@ export type EditOperation = {
     | "timeline.reorder"
     | "crop.set_keyframe"
     | "audio.set_gain"
-    | "revision.restore";
+    | "revision.restore"
+    | "revision.undo"
+    | "revision.redo";
   payload: {};
 } & (
   | {
@@ -80,6 +82,13 @@ export type EditOperation = {
       payload?: {
         gain_db: number;
       };
+    }
+  | {
+      type?: "revision.undo" | "revision.redo";
+      /**
+       * Target is derived by the server from revision history.
+       */
+      payload?: {};
     }
   | {
       type?: "revision.restore";

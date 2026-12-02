@@ -12,6 +12,7 @@ export interface ClipPreview {
   width: number;
   height: number;
   duration_us: number;
+  stale?: boolean;
 }
 interface Export {
   id: string;
@@ -40,15 +41,22 @@ const badge = (s: string) => `badge ${s === "READY" ? "ok" : s === "FAILED" ? "b
 export function PreviewPlayer({ preview, state, error }: { preview: ClipPreview | null; state: string; error: string | null }) {
   if (preview)
     return (
-      <video
-        className="clip-preview"
-        src={preview.url}
-        controls
-        preload="metadata"
-        playsInline
-        style={{ aspectRatio: `${preview.width} / ${preview.height}` }}
-        aria-label="Rendered clip preview"
-      />
+      <div className="stack" style={{ gap: 4 }}>
+        <video
+          className={`clip-preview ${preview.stale ? "stale" : ""}`}
+          src={preview.url}
+          controls
+          preload="metadata"
+          playsInline
+          style={{ aspectRatio: `${preview.width} / ${preview.height}` }}
+          aria-label={`Rendered preview of revision ${preview.revision}`}
+        />
+        {preview.stale && (
+          <span className="sub" style={{ fontSize: "0.8rem" }}>
+            Revision {preview.revision} · {error ? "latest failed to render" : "rendering latest…"}
+          </span>
+        )}
+      </div>
     );
   if (error) return <div className="alert bad clip-preview-empty">Preview failed: {error}</div>;
   if (state === "PENDING" || state === "RENDERING" || state === "QUEUED")
@@ -57,7 +65,7 @@ export function PreviewPlayer({ preview, state, error }: { preview: ClipPreview 
 }
 
 /** Export controls and history for one clip. Polls while an export is in flight. */
-export function ClipExports({ clipId, canEdit }: { clipId: string; canEdit: boolean }) {
+export function ClipExports({ clipId, canEdit, revision }: { clipId: string; canEdit: boolean; revision?: number }) {
   const [items, setItems] = useState<Export[] | null>(null);
   const [burn, setBurn] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -87,7 +95,7 @@ export function ClipExports({ clipId, canEdit }: { clipId: string; canEdit: bool
     setBusy(true);
     setError(null);
     try {
-      await api("POST", `/v1/clips/${clipId}/exports`, { captions: burn ? "burn" : "none" }, { "idempotency-key": newKey() });
+      await api("POST", `/v1/clips/${clipId}/exports`, { captions: burn ? "burn" : "none", ...(revision ? { revision } : {}) }, { "idempotency-key": newKey() });
       await load();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Export failed to start.");
@@ -109,7 +117,7 @@ export function ClipExports({ clipId, canEdit }: { clipId: string; canEdit: bool
       {canEdit && (
         <div className="row" style={{ gap: 8 }}>
           <button className="btn primary" onClick={create} disabled={busy}>
-            {busy ? "Starting…" : "Export MP4"}
+            {busy ? "Starting…" : revision ? `Export revision ${revision}` : "Export MP4"}
           </button>
           <label className="sub row" style={{ gap: 6 }}>
             <input type="checkbox" checked={burn} onChange={(e) => setBurn(e.target.checked)} />
