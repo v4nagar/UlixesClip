@@ -9,6 +9,7 @@ import json
 import socket
 import threading
 import os
+import hashlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -166,3 +167,17 @@ class Heartbeat:
 
 def dumps(v: Any) -> str:
     return json.dumps(v, separators=(",", ":"), sort_keys=True)
+
+
+def enqueue(cur: psycopg.Cursor, org: str, operation_id: str, type_: str, resource_id: str, input_: dict[str, Any],
+            max_attempts: int = 3) -> None:
+    """Idempotent job creation from inside a worker transaction (same contract as the API's enqueueJob)."""
+    body = json.dumps(input_, sort_keys=True, separators=(",", ":"))
+    cur.execute(
+        """INSERT INTO jobs (organization_id, operation_id, type, resource_id, state, input, input_hash, max_attempts)
+           VALUES (%s,%s,%s,%s,'QUEUED',%s,%s,%s) ON CONFLICT (organization_id, operation_id) DO NOTHING RETURNING id""",
+        (org, operation_id, type_, resource_id, Jsonb(input_), hashlib.sha256(body.encode()).hexdigest(), max_attempts),
+    )
+    row = cur.fetchone()
+    if row:
+        emit(cur, org, "job.queued", "job", row["id"], {"type": type_, "resource_id": str(resource_id)})

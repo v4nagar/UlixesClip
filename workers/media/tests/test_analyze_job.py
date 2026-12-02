@@ -74,9 +74,10 @@ def seed(db, cfg, src, *, recipe=None, start=0, end=None, has_audio=None):
     shutil.copy(src, dest)
     data = dest.read_bytes()
     db.execute(
-        """INSERT INTO assets (organization_id, id, object_key, original_filename, mime_type, size_bytes, sha256, state, duration_us, has_audio)
-           VALUES (%s,%s,%s,'x.mp4','video/mp4',%s,%s,'READY',%s,%s)""",
-        (org, aid, key, len(data), hashlib.sha256(data).hexdigest(), meta.duration_us,
+        """INSERT INTO assets (organization_id, id, object_key, original_filename, mime_type, size_bytes, sha256, state, duration_us,
+                                width, height, fps_num, fps_den, has_audio)
+           VALUES (%s,%s,%s,'x.mp4','video/mp4',%s,%s,'READY',%s,%s,%s,%s,%s,%s)""",
+        (org, aid, key, len(data), hashlib.sha256(data).hexdigest(), meta.duration_us, meta.width, meta.height, meta.fps_num, meta.fps_den,
          meta.has_audio if has_audio is None else has_audio),
     )
     pid = add_project(db, org, aid, recipe=recipe, start=start, end=end or meta.duration_us)
@@ -115,11 +116,18 @@ def side_conn():
     return psycopg.connect(URL, autocommit=True)
 
 
+def drain(db, cfg, types=("project.analyze", "clip.preview", "export.render"), limit=50):
+    n = 0
+    while n < limit and run_one(cfg, db, list(types)):
+        n += 1
+    return n
+
+
 def test_scripted_transcript_yields_valid_clips(db, dbcfg, media_dir):
     org, aid, pid = seed(db, dbcfg, media_dir / "normal.mp4", recipe={**RECIPE, "clip_min_s": 3, "clip_max_s": 3})
     # normal.mp4 is 3 s; words must sit inside the interval, so use a short script.
     analyze._provider = Scripted(words_for(1)[:5])
-    assert run_one(dbcfg, db, ["project.analyze"])
+    drain(db, dbcfg)
     p = project(db, org, pid)
     assert p["state"] == "READY", p["failure"]
     assert p["stage_detail"]["words"] == 5
@@ -208,7 +216,10 @@ def test_gate_real_speech_produces_transcript_based_clips(db, dbcfg):
     analyze._provider = FasterWhisper("tiny")
     assert run_one(dbcfg, db, ["project.analyze"])
     p = project(db, org, pid)
-    assert p["state"] == "READY", p["failure"]
+    assert p["state"] == "PREVIEWING", p["failure"]
+    assert drain(db, dbcfg, ("clip.preview",)) == len(clips(db, org, pid))
+    p = project(db, org, pid)
+    assert p["state"] == "READY" and p["stage_detail"]["previews_failed"] == 0
     rows = clips(db, org, pid)
     assert len(rows) >= 2
     tv = db.execute("SELECT * FROM transcript_versions WHERE organization_id=%s", (org,)).fetchone()
@@ -226,10 +237,118 @@ def test_gate_real_speech_produces_transcript_based_clips(db, dbcfg):
         assert (span["source_start_us"], span["source_end_us"]) == (c["source_start_us"], c["source_end_us"])
         assert c["composition"]["transcript_version_id"] == str(tv["id"])
         assert c["explanation"].startswith("Baseline rules:") and c["score_method"] == "baseline-v1"
+        # Framing: the test pattern has no faces, so the documented fit fallback is used and recorded.
+        assert c["composition"]["crop_tracks"] == [] and c["score_details"]["framing"]["fallback"] == "fit"
+        # Preview: verified render of revision 1 at half the 1080x1920 canvas, exact frame count.
+        pv = c["preview"]
+        assert c["preview_state"] == "READY" and pv["revision"] == 1 and (pv["width"], pv["height"]) == (540, 960)
+        assert pv["frames"] == (c["source_end_us"] - c["source_start_us"]) * 30 // S
+        assert dbcfg.object_path(pv["object_key"]).stat().st_size == pv["size_bytes"]
 
     # A second project over the same source interval reuses the verified transcript.
     pid2 = add_project(db, org, aid, start=0, end=p["source_end_us"])
-    assert run_one(dbcfg, db, ["project.analyze"])
+    drain(db, dbcfg)
     run2 = db.execute("SELECT artifacts FROM analysis_runs WHERE organization_id=%s AND project_id=%s", (org, pid2)).fetchone()
     assert run2["artifacts"]["reused"] is True
     assert len(clips(db, org, pid2)) == len(rows)
+
+
+# ---------------------------------------------------------------- exports
+
+def ready_clip(db, cfg, media_dir, recipe=None):
+    """A project with one previewed clip from the 3 s tone video (scripted words)."""
+    org, aid, pid = seed(db, cfg, media_dir / "normal.mp4", recipe=recipe or {**RECIPE, "clip_min_s": 1, "clip_max_s": 3})
+    w = words_for(1)[:5]
+    w[-1]["text_original"] = "end."
+    analyze._provider = Scripted(w)
+    drain(db, cfg)
+    assert project(db, org, pid)["state"] == "READY"
+    c = clips(db, org, pid)[0]
+    return org, pid, c
+
+
+def add_export(db, org, clip, *, revision=1, captions="burn"):
+    eid = db.execute(
+        """INSERT INTO exports (organization_id, clip_id, revision, preset, state) VALUES (%s,%s,%s,%s,'QUEUED') RETURNING id""",
+        (org, clip["id"], revision, json.dumps({"name": "final", "captions": captions})),
+    ).fetchone()["id"]
+    db.execute("""INSERT INTO jobs (organization_id, operation_id, type, resource_id, state, input, input_hash)
+                  VALUES (%s,%s,'export.render',%s,'QUEUED',%s,'h')""", (org, f"export.render:{eid}", eid, json.dumps({"revision": revision})))
+    return eid
+
+
+def export_row(db, org, eid):
+    return db.execute("SELECT * FROM exports WHERE organization_id=%s AND id=%s", (org, eid)).fetchone()
+
+
+def test_export_renders_snapshot_with_sidecars_and_reuses_cache(db, dbcfg, media_dir):
+    org, pid, c = ready_clip(db, dbcfg, media_dir)
+    eid = add_export(db, org, c)
+    assert run_one(dbcfg, db, ["export.render"])
+    e = export_row(db, org, eid)
+    assert e["state"] == "READY", e["failure"]
+    mp4 = dbcfg.object_path(e["object_key"])
+    assert hashlib.sha256(mp4.read_bytes()).hexdigest() == e["sha256"]
+    assert e["revision"] == 1 and e["renderer_version"] == "render-v1"
+    v = e["verification"]
+    assert (v["width"], v["height"]) == (1080, 1920) and v["duration_us"] == e["duration_us"]
+    srt = dbcfg.object_path(e["sidecars"]["srt"]).read_text("utf8")
+    vtt = dbcfg.object_path(e["sidecars"]["vtt"]).read_text("utf8")
+    assert srt.startswith("1\n00:00:00,") and "end." in srt and vtt.startswith("WEBVTT")
+    # Same revision + preset again: identical render reused (checksum-verified copy), no second encode.
+    eid2 = add_export(db, org, c)
+    assert run_one(dbcfg, db, ["export.render"])
+    e2 = export_row(db, org, eid2)
+    assert e2["state"] == "READY" and e2["reused_from"] == eid and e2["sha256"] == e["sha256"] and e2["object_key"] != e["object_key"]
+    # Different preset (no burned captions) is a different render.
+    eid3 = add_export(db, org, c, captions="none")
+    assert run_one(dbcfg, db, ["export.render"])
+    e3 = export_row(db, org, eid3)
+    assert e3["state"] == "READY" and e3["reused_from"] is None and e3["sha256"] != e["sha256"]
+
+
+def test_export_canceled_or_deleted_during_render_publishes_nothing(db, dbcfg, media_dir, monkeypatch):
+    from ulixes_media import render
+
+    org, pid, c = ready_clip(db, dbcfg, media_dir)
+    real = render.execute
+
+    for action in ("cancel", "delete_project"):
+        eid = add_export(db, org, c, captions="none" if action == "cancel" else "burn")
+
+        def during(cfg, plan, work, on_progress, timeout=3600, _eid=eid, _action=action):
+            out = real(cfg, plan, work, on_progress, timeout)
+            with side_conn() as s:
+                if _action == "cancel":
+                    s.execute("UPDATE exports SET state='CANCELED' WHERE id=%s", (_eid,))
+                else:
+                    s.execute("UPDATE projects SET state='DELETED', deleted_at=now() WHERE id=%s", (pid,))
+                    s.execute("UPDATE clips SET deleted_at=now() WHERE project_id=%s", (pid,))
+                    s.execute("UPDATE exports SET deleted_at=now() WHERE id=%s", (_eid,))
+            return out
+
+        monkeypatch.setattr(render, "execute", during)
+        db.execute("DELETE FROM exports WHERE organization_id=%s AND cache_key IS NOT NULL", (org,))  # force a real render
+        assert run_one(dbcfg, db, ["export.render"])
+        e = export_row(db, org, eid)
+        assert e["object_key"] is None and e["sha256"] is None
+        assert e["state"] == "CANCELED"
+        assert job_state(db, org, eid) == "CANCELED"
+        assert not list(dbcfg.object_path(f"orgs/{org}/exports/{eid}").glob("*.mp4"))
+
+
+def test_preview_failure_is_reported_and_project_still_settles(db, dbcfg, media_dir, monkeypatch):
+    from ulixes_media import render
+    from ulixes_media.media import MediaError
+
+    def broken(*a, **k):
+        raise MediaError("render.verification_failed", "The rendered file failed verification: test")
+
+    monkeypatch.setattr(render, "verify", broken)
+    org, aid, pid = seed(db, dbcfg, media_dir / "normal.mp4", recipe={**RECIPE, "clip_min_s": 1, "clip_max_s": 3})
+    analyze._provider = Scripted(words_for(1)[:5])
+    drain(db, dbcfg)
+    p = project(db, org, pid)
+    c = clips(db, org, pid)
+    assert p["state"] == "READY" and p["stage_detail"]["previews_failed"] == len(c) >= 1
+    assert c[0]["preview_state"] == "FAILED" and "verification" in c[0]["preview"]["error"]["message"]

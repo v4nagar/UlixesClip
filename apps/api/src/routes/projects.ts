@@ -3,7 +3,7 @@ import type { Sql } from "postgres";
 import type { Deps } from "../app.js";
 import { requireOrg } from "../auth.js";
 import { conflict, invalid, notFound } from "../errors.js";
-import { cancelPendingJobs, emit, enqueueJob } from "../events.js";
+import { cancelPendingClipJobs, cancelPendingJobs, emit, enqueueJob } from "../events.js";
 import { idempotencyKey, withIdempotency } from "../idempotency.js";
 import { decodeCursor, encodeCursor, pageLimit } from "../pagination.js";
 import type { LocalStorage } from "../storage.js";
@@ -185,6 +185,7 @@ export async function projectRoutes(app: FastifyInstance, { sql, cfg, storage }:
       if (!p) throw notFound("project");
       if (TERMINAL.includes(p.state) || p.state === "CANCEL_REQUESTED") return { id: p.id, state: p.state };
       await cancelPendingJobs(tx, orgId, p.id);
+      await cancelPendingClipJobs(tx, orgId, p.id);
       const [running] = await tx`SELECT 1 FROM jobs WHERE organization_id = ${orgId} AND resource_id = ${p.id} AND state = 'RUNNING'`;
       const state = running ? "CANCEL_REQUESTED" : "CANCELED";
       await tx`UPDATE projects SET state = ${state}, updated_at = now() WHERE organization_id = ${orgId} AND id = ${p.id}`;
@@ -199,6 +200,7 @@ export async function projectRoutes(app: FastifyInstance, { sql, cfg, storage }:
       const [p] = await tx`SELECT id FROM projects WHERE organization_id = ${orgId} AND id = ${req.params.id} AND deleted_at IS NULL FOR UPDATE`;
       if (!p) throw notFound("project");
       await cancelPendingJobs(tx, orgId, p.id);
+      await cancelPendingClipJobs(tx, orgId, p.id);
       await tx`UPDATE projects SET state = 'DELETED', deleted_at = now(), updated_at = now() WHERE organization_id = ${orgId} AND id = ${p.id}`;
       await tx`UPDATE exports e SET deleted_at = now() FROM clips c
                WHERE c.organization_id = ${orgId} AND c.project_id = ${p.id} AND e.organization_id = c.organization_id AND e.clip_id = c.id AND e.deleted_at IS NULL`;

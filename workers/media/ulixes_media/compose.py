@@ -32,7 +32,7 @@ def padded_bounds(words: Sequence[dict[str, Any]], first: int, last: int, interv
 
 def initial_composition(
     *, asset_id: str, transcript_version_id: str, aspect: str, fps_num: int, fps_den: int,
-    start_us: int, end_us: int, asset_duration_us: int,
+    start_us: int, end_us: int, asset_duration_us: int, crop_tracks: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     w, h = CANVAS[aspect]
     doc = {
@@ -43,8 +43,8 @@ def initial_composition(
         "canvas": {"width": w, "height": h, "fps_num": fps_num, "fps_den": fps_den},
         "spans": [{"id": "span-1", "source_start_us": start_us, "source_end_us": end_us}],
         "captions": {"enabled": True, "overrides": {}, "style": dict(DEFAULT_STYLE)},
-        # No crop track = documented fit/letterbox fallback. Automatic face framing arrives in M3.
-        "crop_tracks": [],
+        # No crop track = documented fit/letterbox fallback (reframe.py).
+        "crop_tracks": crop_tracks or [],
         "overlays": [],
         "audio": {"gain_db": 0},
         "expected_output_duration_us": end_us - start_us,

@@ -82,3 +82,39 @@ everything, allows one repair round, and falls back to baseline (with a note on 
 ## D-014 — Initial compositions (2026-12-03)
 One span padded up to 120 ms before / 250 ms after speech (never past the neighbouring word or the selected interval), canvas fixed at
 30/1 fps per aspect, captions enabled with the default style, no crop track (= documented fit fallback until M3 adds face framing).
+
+## D-015 — Render pipeline: one FFmpeg graph per composition (2026-12-03)
+`render.compile_plan` turns a composition into one FFmpeg invocation with one seeked input per span (`-ss a -t dur+0.25 s`). Each span is
+cut to an exact frame count derived from cumulative output time via `timeline.frame_index` (video: `fps`, `tpad` clone, `trim=end_frame`)
+and to the matching sample count at 48 kHz (`apad`, `atrim=end_sample`, 5 ms fades), so rounding never accumulates across cuts. Spans are
+concatenated, captions burned with `subtitles=subs.ass:fontsdir=fonts` from the work directory, then gain. No user text enters the filter graph
+and no shell is used. H.264 yuv420p / AAC 48 kHz / faststart with bitexact flags; `RENDERER_VERSION = render-v1`. Mono sources are upmixed to
+stereo (−3 dB per channel, FFmpeg default). Every output is re-probed and fully decoded before it is published (frames = plan, size, codecs,
+|audio − video| ≤ 80 ms); a failed check fails the job rather than publishing.
+
+## D-016 — Previews use the same renderer at half size (2026-12-03)
+`clip.preview` renders the current revision with preset `preview` (half canvas, crf 28, veryfast). ASS `PlayRes` equals the canvas, so libass
+scales captions identically and the preview is a faithful, smaller copy of the export. A preview is shown only if its revision equals the
+clip's current revision. The project goes ANALYZING → CURATING → PREVIEWING → READY; failed previews are counted in
+`stage_detail.previews_failed` and do not block READY.
+
+## D-017 — Captions: bundled Noto fonts, HarfBuzz measurement (2026-12-03)
+Noto Sans Bold (Latin) and Noto Sans Devanagari Bold (OFL) are bundled in `assets/fonts` and copied into each render's work directory, so
+libass never falls back to system fonts. Line breaking measures text with uharfbuzz using the same font files, split into script runs
+(Pillow on Windows lacks raqm and cannot shape Devanagari). Cues live on the output clock, never cross a cut, break on sentence punctuation,
+pauses ≥ 450 ms or > 3.2 s, at most 2 lines; a single word wider than the safe area is scaled down. ASS control characters `\ { }` are
+replaced with look-alike characters rather than escaped, because libass has no reliable escape for braces. SRT/VTT sidecars are always
+produced (even when captions are not burned in).
+
+## D-018 — Automatic framing: largest face per shot, held (2026-12-03)
+Frames are sampled at 2 fps at 480 px width; shots are split on HSV-histogram change; OpenCV YuNet (MIT, bundled ONNX) detects faces. Per shot,
+the largest confident face's median centre sets a crop that is held for the whole shot (step keyframes, 4 % dead zone); faceless shots keep the
+previous framing; no face anywhere → documented fit fallback. Method recorded as `yunet-largest-face-v1`. It does not detect who is speaking.
+Crop size is fixed per span (`min(W, H·r)`, even pixels); only the position changes, via an FFmpeg `if(lt(t,…))` expression.
+
+## D-019 — Export jobs, snapshots and reuse (2026-12-03)
+Exports pin a revision at creation; the job type is `export.render` (already permitted by the M0 constraint; `clip.export` is only the
+idempotency operation name). A cache key of tenant, composition, source SHA-256, renderer version, font-bundle hash, preset and caption flag lets an
+identical request reuse a verified render via a checksum-verified copy (`reused_from`). Cancel or project deletion wins: the worker re-checks
+the export under lock before publishing and discards its output. Files live at `orgs/<org>/exports/<id>/<title-slug>.{mp4,srt,vtt}` and are
+served through signed URLs with `content-disposition: attachment`.

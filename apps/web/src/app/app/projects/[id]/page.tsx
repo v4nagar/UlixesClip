@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, fmtDuration } from "@/lib/api";
 import { stateBadge, useSession } from "@/lib/session";
+import { ClipExports, type ClipPreview, PreviewPlayer } from "./ClipMedia";
 
 interface Job {
   id: string;
@@ -22,7 +23,7 @@ interface Detail {
     title: string;
     state: string;
     failure: { message: string } | null;
-    stage_detail: { stage?: string; clip_count?: number; method?: string; language?: string; words?: number; message?: string; note?: string } | null;
+    stage_detail: { stage?: string; previews_failed?: number; clip_count?: number; method?: string; language?: string; words?: number; message?: string; note?: string } | null;
     source_start_us: number;
     source_end_us: number;
     recipe_snapshot: { language: string; clip_min_s: number; clip_max_s: number; aspect: string; prompt?: string };
@@ -50,6 +51,9 @@ interface Clip {
   source_start_us: number;
   source_end_us: number;
   preview_state: string;
+  current_revision: number;
+  preview: ClipPreview | null;
+  preview_error: string | null;
 }
 interface Word {
   id: string;
@@ -69,6 +73,7 @@ const STAGES: Array<{ key: string; label: string }> = [
   { key: "QUEUED", label: "Queued" },
   { key: "ANALYZING", label: "Transcribing" },
   { key: "CURATING", label: "Finding clips" },
+  { key: "PREVIEWING", label: "Rendering previews" },
   { key: "READY", label: "Ready" },
 ];
 const ACTIVE = ["QUEUED", "ANALYZING", "CURATING", "PREVIEWING", "CANCEL_REQUESTED"];
@@ -92,7 +97,7 @@ export default function ProjectPage() {
       const r = await api<Detail>("GET", `/v1/projects/${id}`);
       setD(r);
       cursor.current = r.event_cursor;
-      if (r.project.state === "READY") {
+      if (r.project.state === "READY" || r.project.state === "PREVIEWING") {
         const [c, t] = await Promise.all([
           api<{ items: Clip[] }>("GET", `/v1/projects/${id}/clips`),
           api<{ words: Word[] }>("GET", `/v1/projects/${id}/transcript`).catch(() => null),
@@ -255,6 +260,12 @@ export default function ProjectPage() {
               )}
             </div>
           )}
+          {p.state === "PREVIEWING" && <div className="sub">Rendering vertical previews with captions…</div>}
+          {p.state === "READY" && !!detail.previews_failed && (
+            <div className="alert warn">
+              {detail.previews_failed} preview{detail.previews_failed === 1 ? "" : "s"} could not be rendered; the clip{detail.previews_failed === 1 ? " is" : "s are"} still listed below.
+            </div>
+          )}
           {p.state === "READY" && detail.words !== undefined && (
             <div className="sub">
               Transcribed {detail.words} words{detail.language ? ` (${detail.language})` : ""} · {detail.clip_count ?? 0} suggestion{detail.clip_count === 1 ? "" : "s"}
@@ -286,14 +297,16 @@ export default function ProjectPage() {
       <section className="card stack">
         <div className="topline">
           <h2>Clips</h2>
-          {clips && clips.length > 0 && <span className="sub">Playing a clip previews its range in the source video. Rendered vertical previews arrive in a later milestone.</span>}
+          {clips && clips.length > 0 && <span className="sub">Each preview is a half-resolution render of the clip's current revision; exports render at full size.</span>}
         </div>
-        {p.state !== "READY" && <p className="sub">Clip suggestions will appear here when processing finishes.</p>}
+        {p.state !== "READY" && p.state !== "PREVIEWING" && <p className="sub">Clip suggestions will appear here when processing finishes.</p>}
         {p.state === "READY" && clips?.length === 0 && <div className="alert info">{detail.message ?? "No clips were found."}</div>}
         {clips && clips.length > 0 && (
           <ol className="clips">
             {clips.map((c) => (
-              <li key={c.id} className={`clip ${playing === c.id ? "playing" : ""}`}>
+              <li key={c.id} className={`clip with-preview ${playing === c.id ? "playing" : ""}`}>
+                <PreviewPlayer preview={c.preview} state={c.preview_state} error={c.preview_error} />
+                <div className="clip-body">
                 <div className="clip-head">
                   <span className="clip-rank">#{c.rank + 1}</span>
                   <strong className="clip-title">{c.title}</strong>
@@ -314,6 +327,8 @@ export default function ProjectPage() {
                 </div>
                 <p className="sub" style={{ margin: 0 }}>{c.explanation}</p>
                 {clipText(c) && <blockquote className="clip-text">{clipText(c)}</blockquote>}
+                {p.state === "READY" && <ClipExports clipId={c.id} canEdit={canEdit} />}
+                </div>
               </li>
             ))}
           </ol>

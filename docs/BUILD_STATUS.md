@@ -9,7 +9,7 @@ Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last upd
 | M0 Environment and contracts | verified | Contracts, timing (TS+Py), migrations, Postgres, storage and job-queue round trips all exercised (storage/queue via M1 tests). |
 | M1 Identity, upload, persistent projects | verified | Gate met: real uploaded video probed and playable after API restart; cross-tenant denial and interrupted-upload tests pass. |
 | M2 Real speech and clip suggestions | verified | Gate met on generated (TTS) speech: real faster-whisper transcript → baseline candidates anchored to word IDs → valid compositions; invalid model IDs rejected (fake-client tests). Human-speech and Hindi fixtures still pending; live model-assisted curation is `blocked_external` (no API key). |
-| M3 Previews, captions, exports | not_started | |
+| M3 Previews, captions, exports | verified | Gate met: downloaded MP4/SRT/VTT checked independently with ffprobe/ffmpeg (frame count = plan, duration, H.264 yuv420p 1080×1920, AAC 48 kHz, A/V ≤ 80 ms, full decode, cues on the output clock, export revision pinned). Automatic face framing is verified on a still-photo fixture only; real human footage is still needed. |
 | M4 Reversible editor | not_started | |
 | M5 Core reliability and local release | not_started | |
 | M6–M8 | not_started | |
@@ -35,6 +35,9 @@ See [DECISIONS.md](DECISIONS.md) D-002.
 | Worker (M2): real ASR, faster-whisper `tiny` on the speech fixture — WER < 10 %, word times on the source clock with a 20 s offset, window vs full-file timing agreement < 300 ms | `pnpm check` | 2 passed |
 | API integration (M2): clips list, clip composition + revisions, transcript, cross-tenant 404, deleted project 404 | `pnpm test:db` | 1 passed (12 total) |
 | Worker `project.analyze` on real Postgres: speechless source, cancel during ASR wins, delete during ASR wins, missing model fails actionably, per-workspace concurrency limit, **gate** (real ASR → valid clips, transcript reuse) | `pnpm test:db` | 7 passed (12 total) |
+| Worker (M3): caption cues never cross cuts, repeated spans repeat captions, overrides, HarfBuzz width fit + single-word shrink, Devanagari runs, ASS injection escaped, SRT/VTT; crop geometry, step keyframes, deterministic compilation, rational-fps frame counts; **RENDER-02** 4-min 29.97 fps flash/beep source (worst A/V 43 ms); **TIME-01 render** exactly 600 frames; fit letterbox and crop checked by pixels; **RENDER-01** Devanagari + long word inside the safe area, no missing glyphs; `verify()` rejects a wrong frame count; silent source gets a silent track; face framing on the portrait fixture | `pnpm check` | 16 passed (69 total) |
+| Worker (M3) on real Postgres: gate drains previews to READY with fit fallback; export snapshot of a fixed revision, sidecars, cache reuse, other preset renders anew; cancel / project delete during render publish nothing; preview failure reported and the project still settles | `pnpm test:db` | 3 passed (15 total) |
+| API integration (M3): preview URL only for a READY preview of the current revision, preview_error; export create 202 + `export.render` job, idempotent replay, default = current revision, missing revision 409, signed downloads with `content-disposition`, list, cancel (job canceled too), viewer 403, other tenant 404, project delete revokes issued links | `pnpm test:db` | 2 passed (14 total) |
 | Typecheck all packages incl. web; production web build | `pnpm check`, `pnpm build:web` | clean |
 
 ## Live stack evidence (2026-12-03)
@@ -64,6 +67,21 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
   transcript excerpt; "Play range" seeks the source proxy to the clip start and pauses at the clip end (verified 9.4 s → paused at 29.89 s for a
   29.8 s end). No horizontal overflow at 375 px.
 
+### M3 live evidence (2026-12-03)
+
+- `node --env-file=.env scripts/e2e-m3.mjs .data/fixtures/three-habits.mp4` through the web proxy, all checks passed (first run had one failure in the
+  test itself — a 64×36 downscale hid a one-word caption; frames were inspected and the check now counts changed pixels at full size):
+  QUEUED → ANALYZING → CURATING → PREVIEWING → READY in ~100 s; 3 previews 540×960 H.264/AAC, durations within 20 ms of the clip;
+  burned export of fixed revision 1 (39 s clip) rendered + verified in 58 s on this CPU: 1169 frames = plan, 1080×1920 H.264 yuv420p,
+  AAC 48 kHz stereo, video/audio 38.966667 s each, full decode clean; SRT/VTT 20 ordered cues inside the clip; downloads carry
+  `attachment; filename="<title-slug>.<ext>"`; captions-off export renders anew (45 s) and still ships sidecars; identical export reused the
+  verified render in 1 s; burned captions change the caption area (~1.9k pixels vs the plain export); other tenant 404.
+- Browser: project page shows the "Rendering previews" stage, a vertical preview player per clip (metadata 540×960, 38.97 s), Export MP4 with a
+  "Burn in captions" option; a click went QUEUED → RENDERING (Cancel shown) → READY with MP4/SRT/VTT links via polling. Checkbox layout bug
+  (stretched by the global input style) found and fixed.
+- Bug found by the new API test and fixed: the signed-media route only served `assets/` keys, so preview/export links would have 404ed. It now
+  also serves `clips/` and `exports/` keys, and only while the clip, project and (READY) export are live.
+
 ## Acceptance test map
 
 | ID | Status | Evidence |
@@ -72,10 +90,12 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 | AUTH-02 | verified | viewer: read OK; upload/process/delete/member-admin → 403 from API |
 | UPLOAD-01 | verified | resume after partial upload, wrong-size part rejected, duplicate part harmless, repeated complete → one job; e2e via proxy |
 | MEDIA-01 | in_progress | corrupt, truncated, rotated, silent, audio-only verified; oversized rejected at API; VFR detection recorded but no VFR fixture yet |
-| TIME-01/02 | verified (library) | shared vectors in TS + Python; render-level check pending M3 |
+| TIME-01/02 | verified | shared vectors in TS + Python; render-level: 600-frame cut at 29.97 fps renders exactly 600 frames; e2e frame count = plan |
+| RENDER-01 | verified | Devanagari + long English word: HarfBuzz-measured wrap with the bundled Noto fonts, pixels stay inside the safe area, libass reports no missing glyphs |
+| RENDER-02 | verified | 4-min 29.97 fps flash/beep source, multi-span cut: worst audio/video onset offset 43 ms (≤ 80 ms) |
 | EDIT-01 | in_progress | pure CAS in `applyOperation`; transactional API test pending M4 |
 | JOB-01 | in_progress | stale-heartbeat recovery verified; kill-between-upload-and-commit test pending M5 |
-| DELETE-01 | in_progress | DB trigger + worker "deletion wins" verified; signed media URLs stop working once the asset is deleted |
+| DELETE-01 | in_progress | DB trigger + worker "deletion wins" verified (incl. during render); signed media URLs stop working once the asset, clip/project or export is deleted |
 | ASR-01 | in_progress | configured faster-whisper returns actual words/timings from real audio (no substitution); fixture is synthetic TTS speech — a licensed human-speech recording (EN, then HI) is still needed |
 | AI-01 | verified (baseline) / in_progress (model) | injection sentence in the fixture stays transcript text: baseline has no privileged actions; model-v1 sends the transcript inside delimited tags with a data-only instruction (asserted); untested against a live model (no key) |
 | CLIP-01 | verified | model-v1 output with unknown, reversed or out-of-range sentence IDs is rejected, one repair round, remaining invalid items dropped, API failure → baseline fallback with a recorded note |
@@ -83,7 +103,11 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 | Others | not_started | |
 
 ## Known gaps / limitations
-- Clips play their range in the source proxy; rendered 9:16 previews with captions arrive in M3. Compositions use the fit/letterbox fallback (no face crop yet).
+- Automatic framing (YuNet, largest face per shot, step keyframes) is tested on a still public-domain portrait and synthetic shots; it is untested on
+  real talking-head footage and never claims to pick the active speaker. The TTS fixture has no faces, so live projects use the fit fallback.
+- Renders are CPU-only: a 39 s 1080×1920 final export takes ~58 s and a preview ~8 s on this i5. One render at a time per worker process.
+- Clips cannot be edited yet (M4), so every export is of revision 1; the snapshot behaviour is covered by a DB test that adds a revision.
+- Exports are not cleaned up physically when deleted (access is revoked immediately).
 - Baseline curation measures structure only (complete sentences, pauses, speech coverage, duration fit, opening cues, focus keywords); it makes no
   claims about content quality. Numbers read as "1." count as sentences, which inflates the sentence count in explanations.
 - ASR accuracy is verified on synthetic speech only; Hindi is untested.
@@ -97,5 +121,5 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 - Stopping `pnpm dev:api` from some Windows shells can leave the `tsx` child running; kill it if port 4000 stays busy.
 
 ## Next step
-M3: render worker for previews and exports (FFmpeg filter graph from compositions, burned captions incl. Devanagari, automatic face crop with
-fallback), honoring TIME-01/02 at render level. Also wanted: a licensed human-speech recording (EN + HI) to close ASR-01.
+M4: reversible editor (trim/split/delete/reorder spans, caption text and style edits, crop keyframes) through compare-and-swap revisions, with
+previews re-rendered per revision. Still wanted: licensed human-speech recordings (EN + HI) to close ASR-01 and real talking-head footage for framing.

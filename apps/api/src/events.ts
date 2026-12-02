@@ -51,3 +51,14 @@ export async function cancelPendingJobs(tx: TransactionSql, orgId: string, resou
     UPDATE jobs SET state = 'CANCELED', finished_at = now(), updated_at = now()
     WHERE organization_id = ${orgId} AND resource_id = ${resourceId} AND state IN ('QUEUED','RETRY_WAIT')`;
 }
+
+/** Pending preview/export jobs of a project's clips (cancel/delete of the project). */
+export async function cancelPendingClipJobs(tx: TransactionSql, orgId: string, projectId: string): Promise<void> {
+  await tx`
+    UPDATE jobs SET state = 'CANCELED', finished_at = now(), updated_at = now()
+    WHERE organization_id = ${orgId} AND state IN ('QUEUED','RETRY_WAIT') AND (
+      (type = 'clip.preview' AND resource_id IN (SELECT id FROM clips WHERE organization_id = ${orgId} AND project_id = ${projectId}))
+      OR (type = 'export.render' AND resource_id IN (
+        SELECT e.id FROM exports e JOIN clips c ON c.organization_id = e.organization_id AND c.id = e.clip_id
+        WHERE e.organization_id = ${orgId} AND c.project_id = ${projectId})))`;
+}

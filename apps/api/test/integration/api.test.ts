@@ -276,6 +276,107 @@ describe("clip suggestions and transcript", () => {
   });
 });
 
+describe("previews and exports", () => {
+  async function seedClip(c: Client) {
+    const assetId = await readyAsset(c);
+    const p = (await c.req("POST", "/v1/projects", { asset_id: assetId, recipe }, { "idempotency-key": key() })).json();
+    const [clip] = await sql`INSERT INTO clips (organization_id, project_id, title, rank, score, score_method, explanation, source_start_us, source_end_us)
+                             VALUES (${c.orgId}, ${p.id}, 'Habit one', 0, 80, 'baseline-v1', 'Baseline rules: test.', 1000000, 31000000) RETURNING id`;
+    for (const revision of [1, 2]) {
+      const comp = { schema_version: 1, revision, canvas: { width: 1080, height: 1920, fps_num: 30, fps_den: 1 }, spans: [] };
+      await sql`INSERT INTO clip_revisions (organization_id, clip_id, revision, composition, content_hash, operation_type)
+                VALUES (${c.orgId}, ${clip!.id}, ${revision}, ${sql.json(comp)}, ${`h${revision}`}, 'initial')`;
+    }
+    await sql`UPDATE clips SET current_revision = 2 WHERE id = ${clip!.id}`;
+    return { projectId: p.id as string, clipId: clip!.id as string };
+  }
+
+  it("shows a preview URL only for a verified preview of the current revision", async () => {
+    const a = await signup("previewer");
+    const { projectId, clipId } = await seedClip(a);
+    const key1 = `orgs/${a.orgId}/clips/${clipId}/preview-r1.mp4`;
+    await sql`UPDATE clips SET preview_state='READY', preview=${sql.json({ revision: 1, object_key: key1, width: 540, height: 960 })} WHERE id=${clipId}`;
+    let c = (await a.req("GET", `/v1/projects/${projectId}/clips`)).json().items[0];
+    expect(c.preview).toBeNull(); // stale: revision 1 != current 2
+    expect(JSON.stringify(c)).not.toContain("object_key");
+    await sql`UPDATE clips SET preview=${sql.json({ revision: 2, object_key: key1.replace("r1", "r2"), width: 540, height: 960 })} WHERE id=${clipId}`;
+    c = (await a.req("GET", `/v1/clips/${clipId}`)).json();
+    expect(c.preview).toMatchObject({ revision: 2, width: 540, height: 960 });
+    expect(c.preview.url).toContain("/storage/objects/");
+    await sql`UPDATE clips SET preview_state='FAILED', preview=${sql.json({ error: { message: "boom" } })} WHERE id=${clipId}`;
+    c = (await a.req("GET", `/v1/clips/${clipId}`)).json();
+    expect(c.preview).toBeNull();
+    expect(c.preview_error).toBe("boom");
+  });
+
+  it("creates exports of an exact revision, lists, downloads, cancels; enforces roles and tenancy", async () => {
+    const owner = await signup("exporter");
+    const viewer = await signup("exp-viewer");
+    const other = await signup("exp-other");
+    const { projectId, clipId } = await seedClip(owner);
+
+    const idem = key();
+    const r1 = await owner.req("POST", `/v1/clips/${clipId}/exports`, { revision: 1, captions: "none" }, { "idempotency-key": idem });
+    expect(r1.statusCode, r1.body).toBe(202);
+    const e1 = r1.json();
+    expect(e1).toMatchObject({ clip_id: clipId, revision: 1, state: "QUEUED", downloads: null });
+    expect(e1.preset).toMatchObject({ captions: "none", width: 1080, height: 1920 });
+    const replay = await owner.req("POST", `/v1/clips/${clipId}/exports`, { revision: 1, captions: "none" }, { "idempotency-key": idem });
+    expect(replay.json().id).toBe(e1.id);
+    const [job] = await sql`SELECT type, input FROM jobs WHERE resource_id = ${e1.id}`;
+    expect(job).toMatchObject({ type: "export.render", input: { revision: 1 } });
+
+    const e2 = (await owner.req("POST", `/v1/clips/${clipId}/exports`, {}, { "idempotency-key": key() })).json();
+    expect(e2).toMatchObject({ revision: 2, preset: { captions: "burn" } }); // default = current revision
+    const missing = await owner.req("POST", `/v1/clips/${clipId}/exports`, { revision: 9 }, { "idempotency-key": key() });
+    expect(missing.json().code).toBe("export.revision_missing");
+
+    // Simulate the worker's verified result, then download with a real filename.
+    const base = `orgs/${owner.orgId}/exports/${e1.id}`;
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(storageDir, "objects", ...base.split("/")), { recursive: true });
+    writeFileSync(join(storageDir, "objects", ...`${base}/habit-one.mp4`.split("/")), Buffer.from("mp4-bytes"));
+    writeFileSync(join(storageDir, "objects", ...`${base}/habit-one.srt`.split("/")), "1\n00:00:00,000 --> 00:00:01,000\nhi\n\n");
+    await sql`UPDATE exports SET state='READY', object_key=${`${base}/habit-one.mp4`}, sha256='abc', duration_us=30000000,
+              sidecars=${sql.json({ srt: `${base}/habit-one.srt`, vtt: `${base}/habit-one.vtt` })} WHERE id=${e1.id}`;
+    const ready = (await owner.req("GET", `/v1/exports/${e1.id}`)).json();
+    expect(ready.state).toBe("READY");
+    expect(JSON.stringify(ready)).not.toContain("cache_key");
+    const dl = await app.inject({ method: "GET", url: ready.downloads.mp4.url.replace(/^.*\/storage\//, "/storage/") });
+    expect(dl.statusCode).toBe(200);
+    expect(dl.headers["content-disposition"]).toBe('attachment; filename="habit-one.mp4"');
+    expect(dl.body).toBe("mp4-bytes");
+    const srt = await app.inject({ method: "GET", url: ready.downloads.srt.url.replace(/^.*\/storage\//, "/storage/") });
+    expect(srt.headers["content-type"]).toContain("application/x-subrip");
+
+    const list = (await owner.req("GET", `/v1/clips/${clipId}/exports`)).json().items;
+    expect(list.map((e: { id: string }) => e.id)).toEqual([e2.id, e1.id]);
+    expect((await owner.req("POST", `/v1/exports/${e2.id}/cancel`)).json().state).toBe("CANCELED");
+    const [j2] = await sql`SELECT state FROM jobs WHERE resource_id = ${e2.id}`;
+    expect(j2!.state).toBe("CANCELED");
+    expect((await owner.req("POST", `/v1/exports/${e1.id}/cancel`)).json().code).toBe("export.not_active");
+
+    const vEmail = (viewer as unknown as { email: string }).email;
+    expect((await owner.req("POST", "/v1/orgs/current/members", { email: vEmail, role: "viewer" })).statusCode).toBe(201);
+    viewer.orgId = owner.orgId;
+    expect((await viewer.req("GET", `/v1/exports/${e1.id}`)).statusCode).toBe(200);
+    expect((await viewer.req("POST", `/v1/clips/${clipId}/exports`, {}, { "idempotency-key": key() })).statusCode).toBe(403);
+    expect((await viewer.req("POST", `/v1/exports/${e1.id}/cancel`)).statusCode).toBe(403);
+
+    for (const [m, path] of [["GET", `/v1/exports/${e1.id}`], ["GET", `/v1/clips/${clipId}/exports`], ["POST", `/v1/exports/${e1.id}/cancel`]] as const) {
+      const r = await other.req(m, path);
+      expect(r.statusCode, path).toBe(404);
+      expect(r.body).not.toContain("storage/objects");
+    }
+    expect((await other.req("POST", `/v1/clips/${clipId}/exports`, {}, { "idempotency-key": key() })).statusCode).toBe(404);
+
+    // Deleting the project revokes already-issued download links.
+    expect((await owner.req("DELETE", `/v1/projects/${projectId}`)).statusCode).toBeLessThan(300);
+    const gone = await app.inject({ method: "GET", url: ready.downloads.mp4.url.replace(/^.*\/storage\//, "/storage/") });
+    expect(gone.statusCode).toBe(404);
+  });
+});
+
 describe("AUTH-01 / AUTH-02 tenant isolation and roles", () => {
   it("another tenant gets non-disclosing 404s and no media URLs", async () => {
     const a = await signup("alice");

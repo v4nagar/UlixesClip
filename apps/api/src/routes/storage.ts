@@ -54,11 +54,21 @@ export async function storageRoutes(app: FastifyInstance, { sql, storage }: Deps
   app.get<{ Params: { "*": string }; Querystring: { exp?: string; sig?: string; name?: string } }>("/storage/objects/*", async (req, reply) => {
     const key = req.params["*"];
     if (!storage.verify("GET", `/storage/objects/${key}`, req.query.exp, req.query.sig)) throw denied();
-    // keys look like orgs/<org>/assets/<asset>/...; refuse media whose asset was deleted
-    const m = /^orgs\/([0-9a-f-]{36})\/assets\/([0-9a-f-]{36})\//.exec(key);
+    // keys look like orgs/<org>/{assets|clips|exports}/<id>/...; refuse media whose owner was deleted
+    const m = /^orgs\/([0-9a-f-]{36})\/(assets|clips|exports)\/([0-9a-f-]{36})\//.exec(key);
     if (!m) throw notFound("object");
-    const [a] = await sql`SELECT deleted_at FROM assets WHERE organization_id = ${m[1]!} AND id = ${m[2]!}`;
-    if (!a || a.deleted_at) throw notFound("object");
+    const [org, kind, id] = [m[1]!, m[2]!, m[3]!];
+    const [live] =
+      kind === "assets"
+        ? await sql`SELECT 1 FROM assets WHERE organization_id = ${org} AND id = ${id} AND deleted_at IS NULL`
+        : kind === "clips"
+          ? await sql`SELECT 1 FROM clips c JOIN projects p ON p.organization_id = c.organization_id AND p.id = c.project_id
+                      WHERE c.organization_id = ${org} AND c.id = ${id} AND c.deleted_at IS NULL AND p.deleted_at IS NULL`
+          : await sql`SELECT 1 FROM exports e JOIN clips c ON c.organization_id = e.organization_id AND c.id = e.clip_id
+                      JOIN projects p ON p.organization_id = c.organization_id AND p.id = c.project_id
+                      WHERE e.organization_id = ${org} AND e.id = ${id} AND e.deleted_at IS NULL AND e.state = 'READY'
+                        AND c.deleted_at IS NULL AND p.deleted_at IS NULL`;
+    if (!live) throw notFound("object");
     const st = await storage.statObject(key);
     if (!st) throw notFound("object");
 

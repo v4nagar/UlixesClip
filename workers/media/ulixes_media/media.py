@@ -118,12 +118,12 @@ def decode_check(cfg: Config, path: Path, seconds: int = 10, timeout: float = 30
         raise MediaError("media.corrupt", "The video could not be decoded. It may be corrupt.")
 
 
-def run_ffmpeg(cfg: Config, args: list[str], *, total_us: int, on_progress: Callable[[int], bool], timeout: float) -> None:
+def run_ffmpeg(cfg: Config, args: list[str], *, total_us: int, on_progress: Callable[[int], bool], timeout: float, cwd: Path | None = None) -> None:
     """Runs ffmpeg with -progress, reporting output time; on_progress returning False cancels."""
     import time
 
     cmd = [cfg.ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-y", "-progress", "pipe:1", *args]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf8", errors="replace")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf8", errors="replace", cwd=cwd)
     started = time.monotonic()
     try:
         assert proc.stdout is not None
