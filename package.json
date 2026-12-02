@@ -8,14 +8,18 @@
   },
   "scripts": {
     "gen": "pnpm --filter @ulixes/contracts gen",
-    "build": "pnpm -r build",
+    "build": "pnpm -r --filter !@ulixes/web build",
+    "build:web": "pnpm --filter @ulixes/web build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "test:py": "node scripts/run-py.mjs -m pytest workers/media/tests -q",
-    "check": "pnpm gen && pnpm build && pnpm test && pnpm test:py",
+    "test:py": "node scripts/run-py.mjs -m pytest workers/media/tests -q --ignore=workers/media/tests/test_probe_job.py",
+    "check": "pnpm gen && pnpm build && pnpm typecheck && pnpm test && pnpm test:py",
     "setup:py": "node scripts/setup-py.mjs",
     "dev:db": "pnpm --filter @ulixes/db dev-db",
+    "dev:api": "pnpm --filter @ulixes/api dev",
+    "dev:web": "pnpm --filter @ulixes/web dev",
+    "dev:worker": "node scripts/run-py.mjs -m ulixes_media.worker",
     "db:migrate": "pnpm --filter @ulixes/db migrate",
-    "test:db": "pnpm --filter @ulixes/db test:db"
+    "test:db": "pnpm --filter @ulixes/db test:db && pnpm --filter @ulixes/api test:db && node scripts/run-py.mjs -m pytest workers/media/tests/test_probe_job.py -q -rs"
   }
 }

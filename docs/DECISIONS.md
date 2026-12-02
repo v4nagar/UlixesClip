@@ -37,5 +37,25 @@ against the shared vectors in `packages/contracts/fixtures/`. `minItems` is not 
 `overlays` must be empty (`maxItems: 0`), crop `mode` is `manual|auto` (fit fallback = no track), one crop track per span.
 `caption.set_enabled` operation added alongside the spec's operation list. Remove-interval splits spans; the right piece gets id `<id>-sN`.
 
+## D-007 — First-party email/password sessions (M1, 2026-12-03)
+scrypt password hashes, opaque random session tokens stored only as SHA-256, httpOnly SameSite=Lax cookie (Secure in production).
+CSRF: every non-GET request must carry `x-ulixes-csrf: 1` (a custom header needs a CORS preflight we never grant) and a matching
+Origin when present; checked in `onRequest`, before body validation. The active workspace is the `x-ulixes-org` header and is
+honoured only after a membership lookup from the authenticated user; non-members get the same 404 as a missing workspace.
+An external identity provider can be added later behind `users.password_hash IS NULL`.
+
+## D-008 — Browser reaches the API through the web app's `/api` proxy (M1, 2026-12-03)
+Next.js rewrites `/api/*` to the API, so cookies are first-party, no CORS is enabled, and signed upload/playback URLs use the
+browser-visible origin (`PUBLIC_API_BASE`). Upload parts default to 8 MiB to stay well below proxy body limits.
+
+## D-009 — Job progress via polling, not SSE (M1, 2026-12-03)
+Spec allows "SSE with replay cursor, or equivalent documented polling". `GET /v1/projects/:id/events?after=<cursor>` returns outbox
+events (monotonic `outbox_events.id` is the cursor). SSE can be layered on the same table later.
+
+## D-010 — Media derivatives in M1 (2026-12-03)
+`asset.probe` re-hashes stored bytes, runs ffprobe, decodes the first 10 s, then builds a 480p H.264/AAC faststart proxy
+(`-fps_mode passthrough`, rotation applied) and a thumbnail. Mono ASR audio and waveform move to M2 where they are consumed.
+Credit reservation at project creation is deferred to M6 (no credit grants exist yet); projects are not billed.
+
 ## D-006 — Credit rounding follows the spec, not the starter pack (2026-12-03)
 Starter `pipeline.py` floored minutes (copying a competitor's web behaviour). Spec §11 policy is used: `max(1, ceil(duration_us / 60_000_000))`.

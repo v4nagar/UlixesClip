@@ -1,0 +1,287 @@
+/**
+ * API against real PostgreSQL (TEST_DATABASE_URL, schema reset) and real local storage (temp dir).
+ * Covers AUTH-01, AUTH-02, UPLOAD-01, idempotency, project lifecycle and CSRF.
+ */
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { connect, migrate } from "@ulixes/db";
+import { buildApp } from "../../src/app.js";
+import { loadConfig } from "../../src/config.js";
+
+const url = process.env.TEST_DATABASE_URL;
+if (!url) throw new Error("TEST_DATABASE_URL is required (integration tests are a failure, not a skip, without it)");
+if (!/test/i.test(url)) throw new Error("refusing to reset a non-test database");
+
+const storageDir = mkdtempSync(join(tmpdir(), "ulixes-api-"));
+const cfg = {
+  ...loadConfig({ DATABASE_URL: url, STORAGE_LOCAL_DIR: storageDir, APP_ORIGIN: "http://localhost:3000", NODE_ENV: "test" }),
+};
+cfg.limits.partSizeBytes = 1024; // tiny parts so tests exercise multipart
+cfg.limits.maxSourceBytes = 10_000;
+const sql = connect(url, { max: 5 });
+let app: FastifyInstance;
+
+beforeAll(async () => {
+  await sql.unsafe("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
+  await migrate(sql, undefined, () => {});
+  app = await buildApp(cfg, sql, { logger: false });
+});
+afterAll(async () => {
+  await app.close();
+  await sql.end();
+  rmSync(storageDir, { recursive: true, force: true });
+});
+
+interface Client {
+  cookie: string;
+  orgId: string;
+  req: (method: string, path: string, body?: unknown, headers?: Record<string, string>) => Promise<LightMyRequestResponse>;
+}
+
+let seq = 0;
+async function signup(name = `u${++seq}`): Promise<Client> {
+  const email = `${name}-${Date.now()}@example.test`;
+  const r = await app.inject({ method: "POST", url: "/v1/auth/signup", headers: { "x-ulixes-csrf": "1" }, payload: { email, password: "correct horse battery" } });
+  expect(r.statusCode, r.body).toBe(201);
+  const cookie = String(r.headers["set-cookie"]).split(";")[0]!;
+  const me = await app.inject({ method: "GET", url: "/v1/me", headers: { cookie } });
+  const orgId = me.json().workspaces[0].id;
+  const client: Client = {
+    cookie,
+    orgId,
+    req: (method, path, body, headers = {}) =>
+      app.inject({
+        method: method as never,
+        url: path,
+        headers: { cookie, "x-ulixes-csrf": "1", "x-ulixes-org": client.orgId, ...headers },
+        ...(body === undefined ? {} : { payload: body as never }),
+      }),
+  };
+  return Object.assign(client, { email });
+}
+
+const key = () => `k-${crypto.randomUUID()}`;
+const bytes = (n: number) => Buffer.from(Array.from({ length: n }, (_, i) => (i * 7 + 3) % 251));
+
+async function putPart(u: string, data: Buffer) {
+  const path = u.replace(cfg.publicApiBase, "");
+  return app.inject({ method: "PUT", url: path, headers: { "content-type": "application/octet-stream" }, payload: data });
+}
+
+async function uploadAll(c: Client, data: Buffer, opts: { stopAfter?: number } = {}) {
+  const create = await c.req("POST", "/v1/uploads", { filename: "talk.mp4", mime_type: "video/mp4", size_bytes: data.length }, { "idempotency-key": key() });
+  expect(create.statusCode, create.body).toBe(201);
+  const up = create.json();
+  const nums = Array.from({ length: up.part_count }, (_, i) => i + 1).slice(0, opts.stopAfter);
+  const urls = nums.length ? (await c.req("POST", `/v1/uploads/${up.id}/parts`, { part_numbers: nums })).json().parts : [];
+  for (const p of urls) {
+    const r = await putPart(p.url, data.subarray((p.n - 1) * up.part_size, (p.n - 1) * up.part_size + p.size));
+    expect(r.statusCode, r.body).toBe(200);
+  }
+  return up;
+}
+
+describe("auth", () => {
+  it("rejects unauthenticated and CSRF-less requests", async () => {
+    expect((await app.inject({ method: "GET", url: "/v1/projects" })).statusCode).toBe(401);
+    const c = await signup();
+    const noCsrf = await app.inject({ method: "POST", url: "/v1/uploads", headers: { cookie: c.cookie, "x-ulixes-org": c.orgId }, payload: {} });
+    expect(noCsrf.statusCode).toBe(403);
+    const crossOrigin = await c.req("POST", "/v1/orgs", { name: "x" }, { origin: "https://evil.example" });
+    expect(crossOrigin.statusCode).toBe(403);
+  });
+
+  it("login/logout and duplicate signup", async () => {
+    const email = `dup-${Date.now()}@example.test`;
+    const h = { "x-ulixes-csrf": "1" };
+    expect((await app.inject({ method: "POST", url: "/v1/auth/signup", headers: h, payload: { email, password: "correct horse battery" } })).statusCode).toBe(201);
+    expect((await app.inject({ method: "POST", url: "/v1/auth/signup", headers: h, payload: { email, password: "correct horse battery" } })).statusCode).toBe(409);
+    expect((await app.inject({ method: "POST", url: "/v1/auth/login", headers: h, payload: { email, password: "wrong password!!" } })).statusCode).toBe(401);
+    const ok = await app.inject({ method: "POST", url: "/v1/auth/login", headers: h, payload: { email: email.toUpperCase(), password: "correct horse battery" } });
+    expect(ok.statusCode).toBe(200);
+    const cookie = String(ok.headers["set-cookie"]).split(";")[0]!;
+    expect((await app.inject({ method: "GET", url: "/v1/me", headers: { cookie } })).statusCode).toBe(200);
+    await app.inject({ method: "POST", url: "/v1/auth/logout", headers: { cookie, ...h } });
+    expect((await app.inject({ method: "GET", url: "/v1/me", headers: { cookie } })).statusCode).toBe(401);
+  });
+
+  it("errors follow the standard shape with request_id", async () => {
+    const r = await app.inject({ method: "GET", url: "/v1/projects" });
+    expect(Object.keys(r.json()).sort()).toEqual(["code", "details", "message", "request_id", "retryable"]);
+  });
+});
+
+describe("UPLOAD-01 resumable multipart upload", () => {
+  it("resumes after interruption and produces one verified asset + one probe job", async () => {
+    const c = await signup();
+    const data = bytes(2500); // 3 parts of 1024/1024/452
+    const up = await uploadAll(c, data, { stopAfter: 1 });
+    // "network drops": client comes back and asks what is done
+    const state = (await c.req("GET", `/v1/uploads/${up.id}`)).json();
+    expect(state.completed_parts).toEqual([1]);
+    expect((await c.req("POST", `/v1/uploads/${up.id}/complete`)).statusCode).toBe(409); // incomplete
+    const rest = (await c.req("POST", `/v1/uploads/${up.id}/parts`, { part_numbers: [2, 3] })).json().parts;
+    // a wrong-size part is rejected and can be retried
+    expect((await putPart(rest[1].url, bytes(10))).statusCode).toBe(422);
+    for (const p of rest) expect((await putPart(p.url, data.subarray((p.n - 1) * 1024, (p.n - 1) * 1024 + p.size))).statusCode).toBe(200);
+    // re-uploading an already completed part is harmless
+    const again = (await c.req("POST", `/v1/uploads/${up.id}/parts`, { part_numbers: [1] })).json().parts[0];
+    expect((await putPart(again.url, data.subarray(0, 1024))).statusCode).toBe(200);
+
+    const done = await c.req("POST", `/v1/uploads/${up.id}/complete`);
+    expect(done.statusCode, done.body).toBe(200);
+    const replay = await c.req("POST", `/v1/uploads/${up.id}/complete`);
+    expect(replay.json().job_id).toBe(done.json().job_id);
+
+    const asset = (await c.req("GET", `/v1/assets/${up.asset_id}`)).json();
+    expect(asset.state).toBe("VALIDATING");
+    expect(asset.sha256).toBe(createHash("sha256").update(data).digest("hex"));
+    const jobs = await sql`SELECT * FROM jobs WHERE resource_id = ${up.asset_id}`;
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]!.type).toBe("asset.probe");
+  });
+
+  it("rejects tampered or expired part URLs and oversize/unsupported uploads", async () => {
+    const c = await signup();
+    const up = await uploadAll(c, bytes(100), { stopAfter: 0 });
+    const [p] = (await c.req("POST", `/v1/uploads/${up.id}/parts`, { part_numbers: [1] })).json().parts;
+    expect((await putPart(p.url.replace(/sig=[^&]+/, "sig=AAAA"), bytes(100))).statusCode).toBe(403);
+    expect((await putPart(p.url.replace(/exp=\d+/, "exp=1"), bytes(100))).statusCode).toBe(403);
+    const big = await c.req("POST", "/v1/uploads", { filename: "a.mp4", mime_type: "video/mp4", size_bytes: 10_001 }, { "idempotency-key": key() });
+    expect(big.statusCode).toBe(422);
+    const exe = await c.req("POST", "/v1/uploads", { filename: "a.exe", mime_type: "application/x-msdownload", size_bytes: 10 }, { "idempotency-key": key() });
+    expect(exe.json().code).toBe("upload.unsupported_type");
+  });
+
+  it("Idempotency-Key: same body replays, different body conflicts", async () => {
+    const c = await signup();
+    const k = key();
+    const body = { filename: "a.mp4", mime_type: "video/mp4", size_bytes: 50 };
+    const a = await c.req("POST", "/v1/uploads", body, { "idempotency-key": k });
+    const b = await c.req("POST", "/v1/uploads", body, { "idempotency-key": k });
+    expect(b.json().id).toBe(a.json().id);
+    const d = await c.req("POST", "/v1/uploads", { ...body, size_bytes: 51 }, { "idempotency-key": k });
+    expect(d.statusCode).toBe(409);
+    expect((await c.req("POST", "/v1/uploads", body)).statusCode).toBe(400);
+  });
+});
+
+async function readyAsset(c: Client) {
+  const up = await uploadAll(c, bytes(300));
+  await c.req("POST", `/v1/uploads/${up.id}/complete`);
+  // Simulate the worker's verified result (worker behaviour itself is tested in workers/media tests).
+  const proxyKey = `orgs/${c.orgId}/assets/${up.asset_id}/proxy.mp4`;
+  await sql`UPDATE assets SET state='READY', duration_us=60000000, width=1920, height=1080, fps_num=30, fps_den=1, has_audio=true,
+            artifacts=${sql.json({ proxy: proxyKey, thumbnail: `orgs/${c.orgId}/assets/${up.asset_id}/thumb.jpg` })}
+            WHERE id=${up.asset_id}`;
+  return up.asset_id as string;
+}
+
+const recipe = { language: "en", clip_min_s: 30, clip_max_s: 60, aspect: "9:16" };
+
+describe("projects", () => {
+  it("creates, lists with cursor, shows, cancels and deletes", async () => {
+    const c = await signup();
+    const assetId = await readyAsset(c);
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const r = await c.req("POST", "/v1/projects", { asset_id: assetId, title: `P${i}`, recipe }, { "idempotency-key": key() });
+      expect(r.statusCode, r.body).toBe(201);
+      ids.push(r.json().id);
+    }
+    const page1 = (await c.req("GET", "/v1/projects?limit=2")).json();
+    expect(page1.items.map((p: { title: string }) => p.title)).toEqual(["P2", "P1"]);
+    const page2 = (await c.req("GET", `/v1/projects?limit=2&cursor=${page1.next_cursor}`)).json();
+    expect(page2.items.map((p: { title: string }) => p.title)).toEqual(["P0"]);
+    expect(page2.next_cursor).toBeNull();
+
+    const detail = (await c.req("GET", `/v1/projects/${ids[0]}`)).json();
+    expect(detail.project.state).toBe("QUEUED");
+    expect(detail.project.recipe_snapshot).toMatchObject({ ...recipe, version: 1 });
+    expect(detail.asset.media.proxy.url).toContain("/storage/objects/");
+    expect(detail.jobs.map((j: { type: string }) => j.type)).toContain("project.analyze");
+
+    const ev = (await c.req("GET", `/v1/projects/${ids[0]}/events`)).json();
+    expect(ev.events.map((e: { topic: string }) => e.topic)).toContain("project.queued");
+
+    expect((await c.req("POST", `/v1/projects/${ids[1]}/cancel`)).json().state).toBe("CANCELED");
+    const job = await sql`SELECT state FROM jobs WHERE resource_id = ${ids[1]!}`;
+    expect(job[0]!.state).toBe("CANCELED");
+
+    expect((await c.req("DELETE", `/v1/projects/${ids[2]}`)).statusCode).toBe(204);
+    expect((await c.req("GET", `/v1/projects/${ids[2]}`)).statusCode).toBe(404);
+    expect((await c.req("GET", "/v1/projects")).json().items).toHaveLength(2);
+  });
+
+  it("validates interval, recipe and asset readiness", async () => {
+    const c = await signup();
+    const assetId = await readyAsset(c);
+    const bad = await c.req("POST", "/v1/projects", { asset_id: assetId, source_start_us: 0, source_end_us: 61_000_000, recipe }, { "idempotency-key": key() });
+    expect(bad.json().code).toBe("project.interval");
+    const range = await c.req("POST", "/v1/projects", { asset_id: assetId, recipe: { ...recipe, clip_min_s: 90, clip_max_s: 30 } }, { "idempotency-key": key() });
+    expect(range.json().code).toBe("recipe.duration_range");
+    const up = await uploadAll(c, bytes(10));
+    const notReady = await c.req("POST", "/v1/projects", { asset_id: up.asset_id, recipe }, { "idempotency-key": key() });
+    expect(notReady.json().code).toBe("asset.not_ready");
+  });
+});
+
+describe("AUTH-01 / AUTH-02 tenant isolation and roles", () => {
+  it("another tenant gets non-disclosing 404s and no media URLs", async () => {
+    const a = await signup("alice");
+    const b = await signup("bob");
+    const assetId = await readyAsset(a);
+    const p = (await a.req("POST", "/v1/projects", { asset_id: assetId, recipe }, { "idempotency-key": key() })).json();
+    const up = (await a.req("POST", "/v1/uploads", { filename: "x.mp4", mime_type: "video/mp4", size_bytes: 10 }, { "idempotency-key": key() })).json();
+
+    for (const path of [`/v1/projects/${p.id}`, `/v1/assets/${assetId}`, `/v1/uploads/${up.id}`, `/v1/jobs/${p.job_id}`, `/v1/projects/${p.id}/events`]) {
+      const r = await b.req("GET", path);
+      expect(r.statusCode, path).toBe(404);
+      expect(r.body).not.toContain("storage/objects");
+    }
+    expect((await b.req("DELETE", `/v1/projects/${p.id}`)).statusCode).toBe(404);
+    expect((await b.req("POST", "/v1/projects", { asset_id: assetId, recipe }, { "idempotency-key": key() })).statusCode).toBe(404);
+    expect((await b.req("POST", `/v1/uploads/${up.id}/parts`, { part_numbers: [1] })).statusCode).toBe(404);
+    // Bob naming Alice's workspace in the header is not membership.
+    const spoof = await b.req("GET", "/v1/projects", undefined, { "x-ulixes-org": a.orgId });
+    expect(spoof.statusCode).toBe(404);
+    expect((await b.req("GET", "/v1/projects")).json().items).toHaveLength(0);
+  });
+
+  it("viewer can read but cannot upload, process or delete", async () => {
+    const owner = await signup("owner");
+    const viewer = await signup("viewer");
+    const vEmail = (viewer as unknown as { email: string }).email;
+    expect((await owner.req("POST", "/v1/orgs/current/members", { email: vEmail, role: "viewer" })).statusCode).toBe(201);
+    const assetId = await readyAsset(owner);
+    const p = (await owner.req("POST", "/v1/projects", { asset_id: assetId, recipe }, { "idempotency-key": key() })).json();
+    viewer.orgId = owner.orgId;
+    expect((await viewer.req("GET", `/v1/projects/${p.id}`)).statusCode).toBe(200);
+    expect((await viewer.req("POST", "/v1/projects", { asset_id: assetId, recipe }, { "idempotency-key": key() })).statusCode).toBe(403);
+    expect((await viewer.req("POST", "/v1/uploads", { filename: "x.mp4", mime_type: "video/mp4", size_bytes: 10 }, { "idempotency-key": key() })).statusCode).toBe(403);
+    expect((await viewer.req("DELETE", `/v1/projects/${p.id}`)).statusCode).toBe(403);
+    expect((await viewer.req("POST", "/v1/orgs/current/members", { email: vEmail, role: "admin" })).statusCode).toBe(403);
+  });
+});
+
+describe("signed media URLs", () => {
+  it("serve ranges and stop working once the asset is deleted", async () => {
+    const c = await signup();
+    const data = bytes(2000);
+    const up = await uploadAll(c, data);
+    await c.req("POST", `/v1/uploads/${up.id}/complete`);
+    await sql`UPDATE assets SET state='READY', duration_us=1000000, artifacts=${sql.json({ proxy: `orgs/${c.orgId}/assets/${up.asset_id}/source` })} WHERE id=${up.asset_id}`;
+    const media = (await c.req("GET", `/v1/assets/${up.asset_id}`)).json().media;
+    const path = media.proxy.url.replace(cfg.publicApiBase, "");
+    const range = await app.inject({ method: "GET", url: path, headers: { range: "bytes=10-19" } });
+    expect(range.statusCode).toBe(206);
+    expect(range.rawPayload).toEqual(data.subarray(10, 20));
+    expect((await app.inject({ method: "GET", url: path.replace("source", "proxy.mp4") })).statusCode).toBe(403); // signature bound to key
+    await c.req("DELETE", `/v1/uploads/${up.id}`);
+    expect((await app.inject({ method: "GET", url: path })).statusCode).toBe(404);
+  });
+});
