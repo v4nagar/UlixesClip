@@ -1,0 +1,19 @@
+node_modules/
+dist/
+.next/
+*.tsbuildinfo
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+.env.*
+!.env.example
+# local runtime data: database cluster, object storage, model weights, user media
+.data/
+*.mp4
+*.mov
+*.mkv
+*.wav
+coverage/
+*.egg-info/

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ulixes-media"
+version = "0.1.0"
+description = "UlixesClip media/ML worker: ingest, ASR, curation, render"
+requires-python = ">=3.11"
+dependencies = [
+  "jsonschema>=4.23",
+  "referencing>=0.35",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3"]
+
+[tool.setuptools.packages.find]
+include = ["ulixes_media*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

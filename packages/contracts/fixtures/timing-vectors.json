@@ -1,0 +1,90 @@
+{
+  "description": "Shared source<->output timing vectors (spec sections 9 and 15: TIME-01, TIME-02). Intervals are half-open [start,end) integer microseconds. Both TypeScript and Python implementations must pass every vector.",
+  "cases": [
+    {
+      "name": "TIME-01 keep 10-20s and 30-40s",
+      "spans": [[10000000, 20000000], [30000000, 40000000]],
+      "duration_us": 20000000,
+      "source_to_outputs": [
+        [32000000, [12000000]],
+        [25000000, []],
+        [20000000, []],
+        [10000000, [0]],
+        [39999999, [19999999]],
+        [40000000, []],
+        [0, []]
+      ],
+      "output_to_source": [
+        [0, 10000000],
+        [9999999, 19999999],
+        [10000000, 30000000],
+        [19999999, 39999999],
+        [20000000, null],
+        [-1, null]
+      ],
+      "remap_interval": [
+        [[19000000, 31000000], [[9000000, 10000000], [10000000, 11000000]]],
+        [[21000000, 29000000], []],
+        [[12000000, 14000000], [[2000000, 4000000]]],
+        [[0, 100000000], [[0, 10000000], [10000000, 20000000]]]
+      ]
+    },
+    {
+      "name": "TIME-02 reordered spans",
+      "spans": [[30000000, 40000000], [10000000, 20000000]],
+      "duration_us": 20000000,
+      "source_to_outputs": [
+        [32000000, [2000000]],
+        [11000000, [11000000]]
+      ],
+      "output_to_source": [
+        [0, 30000000],
+        [10000000, 10000000]
+      ],
+      "remap_interval": [
+        [[19000000, 31000000], [[0, 1000000], [19000000, 20000000]]]
+      ]
+    },
+    {
+      "name": "TIME-02 repeated source span maps to two outputs",
+      "spans": [[10000000, 20000000], [10000000, 20000000]],
+      "duration_us": 20000000,
+      "source_to_outputs": [
+        [11000000, [1000000, 11000000]]
+      ],
+      "output_to_source": [
+        [15000000, 15000000]
+      ],
+      "remap_interval": [
+        [[18000000, 22000000], [[8000000, 10000000], [18000000, 20000000]]]
+      ]
+    },
+    {
+      "name": "single long span at 2h scale",
+      "spans": [[0, 7200000000]],
+      "duration_us": 7200000000,
+      "source_to_outputs": [[7199999999, [7199999999]]],
+      "output_to_source": [[3600000000, 3600000000]],
+      "remap_interval": [[[100, 200], [[100, 200]]]]
+    }
+  ],
+  "invalid_spans": [
+    [[10000000, 10000000]],
+    [[20000000, 10000000]],
+    [[-1, 10]]
+  ],
+  "invalid_intervals": [
+    [10, 10],
+    [20, 10]
+  ],
+  "frame_rounding": {
+    "description": "frame index containing output time t: floor(t * fps_num / (fps_den * 1e6)); frame start time: ceil(i * fps_den * 1e6 / fps_num)",
+    "cases": [
+      { "fps_num": 30, "fps_den": 1, "time_us": 1000000, "frame": 30, "frame_start_us": 1000000 },
+      { "fps_num": 30, "fps_den": 1, "time_us": 33333, "frame": 0, "frame_start_us": 0 },
+      { "fps_num": 30, "fps_den": 1, "time_us": 33334, "frame": 1, "frame_start_us": 33334 },
+      { "fps_num": 30000, "fps_den": 1001, "time_us": 7200000000, "frame": 215784, "frame_start_us": 7199992800 },
+      { "fps_num": 30000, "fps_den": 1001, "time_us": 1001000, "frame": 30, "frame_start_us": 1001000 }
+    ]
+  }
+}

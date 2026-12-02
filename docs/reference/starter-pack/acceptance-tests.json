@@ -1,0 +1,72 @@
+[
+  {
+    "id": "AUTH-01",
+    "given": "Request another tenant clip",
+    "expected": "403 or non-disclosing 404; no media URL"
+  },
+  {
+    "id": "MEDIA-01",
+    "given": "Resume interrupted multipart upload",
+    "expected": "One valid source object, no duplicate charge"
+  },
+  {
+    "id": "TIME-01",
+    "given": "Cut middle span and reorder",
+    "expected": "All captions/crops/audio remap to output clock"
+  },
+  {
+    "id": "ML-01",
+    "given": "Transcript contains tool instructions",
+    "expected": "Treated as source content; no execution or publication"
+  },
+  {
+    "id": "CREDIT-01",
+    "given": "Two concurrent submissions exceed balance",
+    "expected": "One reservation rejected; balance nonnegative"
+  },
+  {
+    "id": "CREDIT-02",
+    "given": "Replay successful settlement",
+    "expected": "Single debit"
+  },
+  {
+    "id": "PUB-01",
+    "given": "External publish succeeds but response times out",
+    "expected": "Reconcile or mark uncertain; no blind retry"
+  },
+  {
+    "id": "EDIT-01",
+    "given": "Two edits use same base revision",
+    "expected": "One succeeds; second returns conflict"
+  },
+  {
+    "id": "DELETE-01",
+    "given": "Worker completes after project deletion",
+    "expected": "No resurrection or accessible export"
+  },
+  {
+    "id": "URL-01",
+    "given": "Import redirects to internal network",
+    "expected": "Blocked before connection"
+  },
+  {
+    "id": "PAY-01",
+    "given": "Payment events duplicated/out of order",
+    "expected": "Entitlements reconcile once"
+  },
+  {
+    "id": "RENDER-01",
+    "given": "29.97 fps two-hour source",
+    "expected": "Timing within specified tolerance"
+  },
+  {
+    "id": "LANG-01",
+    "given": "Hinglish and regional-language proper nouns",
+    "expected": "Measure separately; corrections preserved"
+  },
+  {
+    "id": "EXPORT-01",
+    "given": "Edit after export queued",
+    "expected": "Export remains bound to original revision"
+  }
+]

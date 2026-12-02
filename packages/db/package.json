@@ -1,0 +1,29 @@
+{
+  "name": "@ulixes/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "migrate": "tsx --env-file-if-exists=../../.env src/cli.ts migrate",
+    "dev-db": "tsx --env-file-if-exists=../../.env src/dev-db.ts",
+    "test": "vitest run test/unit",
+    "test:db": "node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration"
+  },
+  "dependencies": {
+    "postgres": "^3.4.7"
+  },
+  "devDependencies": {
+    "embedded-postgres": "^17.5.0-beta.15",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.4",
+    "@types/node": "^24.0.0"
+  }
+}

@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ulixesclip.local/schemas/edit-operation.schema.json",
+  "title": "EditOperation",
+  "description": "Typed clip edit request. Applied with compare-and-swap on base_revision.",
+  "type": "object",
+  "required": ["operation_id", "base_revision", "type", "payload"],
+  "properties": {
+    "operation_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$" },
+    "base_revision": { "type": "integer", "minimum": 1 },
+    "type": {
+      "enum": ["caption.replace_text", "caption.set_style", "caption.set_enabled", "timeline.trim", "timeline.remove_span", "timeline.reorder", "crop.set_keyframe", "audio.set_gain", "revision.restore"]
+    },
+    "payload": { "type": "object" }
+  },
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "type": { "const": "caption.replace_text" },
+        "payload": {
+          "type": "object", "additionalProperties": false, "required": ["word_id", "text"],
+          "properties": {
+            "word_id": { "$ref": "#/$defs/id" },
+            "text": { "type": ["string", "null"], "maxLength": 200, "description": "null clears the override" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "type": { "const": "caption.set_style" },
+        "payload": {
+          "type": "object", "additionalProperties": false, "required": ["style"],
+          "properties": { "style": { "$ref": "composition.schema.json#/$defs/caption_style" } }
+        }
+      }
+    },
+    {
+      "properties": {
+        "type": { "const": "caption.set_enabled" },
+        "payload": {
+          "type": "object", "additionalProperties": false, "required": ["enabled"],
+          "properties": { "enabled": { "type": "boolean" } }
+        }
+      }
+    },
+    {
+      "properties": {
+        "type": { "const": "timeline.trim" },
+        "payload": {
+          "type": "object", "additionalProperties": false, "required": ["span_id", "source_start_us", "source_end_us"],
+          "properties": {
+            "span_id": { "$ref": "#/$defs/id" },
+            "source_start_us": { "$ref": "#/$defs/time_us" },
+            "source_end_us": { "$ref": "#/$defs/time_us" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "type": { "const": "timeline.remove_span" },
+        "payload": {
+          "type": "object", "additionalProperties": false, "required": ["source_start_us", "source_end_us"],
+          "description": "Removes the half-open source interval from every retained span, splitting spans as needed.",
+          "properties": {
+            "source_start_us": { "$ref": "#/$defs/time_us" },
+            "source_end_us": { "$ref": "#/$defs/time_us" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "type": { "const": "timeline.reorder" },
+        "payload": {
+          "type": "object", "additionalProperties": false, "required": ["span_ids"],
+          "properties": { "span_ids": { "type": "array", "minItems": 1, "maxItems": 500, "items": { "$ref": "#/$defs/id" } } }
+        }
+      }
+    },
+    {
+      "properties": {
+        "type": { "const": "crop.set_keyframe" },
+        "payload": {
+          "type": "object", "additionalProperties": false, "required": ["span_id", "keyframe"],
+          "properties": {
+            "span_id": { "$ref": "#/$defs/id" },
+            "keyframe": { "$ref": "composition.schema.json#/properties/crop_tracks/items/properties/keyframes/items" }
+          }
+        }
+      }
+    },
+    {
+      "properties": {
+        "type": { "const": "audio.set_gain" },
+        "payload": {
+          "type": "object", "additionalProperties": false, "required": ["gain_db"],
+          "properties": { "gain_db": { "type": "number", "minimum": -30, "maximum": 12 } }
+        }
+      }
+    },
+    {
+      "properties": {
+        "type": { "const": "revision.restore" },
+        "payload": {
+          "type": "object", "additionalProperties": false, "required": ["revision"],
+          "properties": { "revision": { "type": "integer", "minimum": 1 } }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" },
+    "time_us": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+  }
+}

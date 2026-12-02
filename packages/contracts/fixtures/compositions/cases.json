@@ -1,0 +1,44 @@
+{
+  "description": "Shared validation vectors. Each case = base fixture + RFC 7386 JSON merge patch (arrays replace wholesale). Both the TypeScript and Python validators must agree. layer=schema means JSON Schema rejects it; layer=semantic means validateComposition rejects it with error_code.",
+  "asset_duration_us": 60000000,
+  "cases": [
+    { "name": "base two-span is valid", "base": "two-span", "merge_patch": {}, "valid": true },
+    { "name": "rational 29.97 fps is valid", "base": "two-span", "merge_patch": { "canvas": { "fps_num": 30000, "fps_den": 1001 } }, "valid": true },
+    { "name": "repeated source span is valid", "base": "two-span", "merge_patch": {
+      "spans": [
+        { "id": "span-a", "source_start_us": 10000000, "source_end_us": 20000000 },
+        { "id": "span-a2", "source_start_us": 10000000, "source_end_us": 20000000 }
+      ] }, "valid": true },
+    { "name": "missing audio", "base": "two-span", "merge_patch": { "audio": null }, "valid": false, "layer": "schema" },
+    { "name": "odd canvas width", "base": "two-span", "merge_patch": { "canvas": { "width": 1081 } }, "valid": false, "layer": "schema" },
+    { "name": "float microseconds", "base": "two-span", "merge_patch": { "spans": [ { "id": "span-a", "source_start_us": 10000000.5, "source_end_us": 30000000 } ] }, "valid": false, "layer": "schema" },
+    { "name": "negative time", "base": "two-span", "merge_patch": { "spans": [ { "id": "span-a", "source_start_us": -1, "source_end_us": 20000000 } ] }, "valid": false, "layer": "schema" },
+    { "name": "time beyond safe integer", "base": "two-span", "merge_patch": { "spans": [ { "id": "span-a", "source_start_us": 0, "source_end_us": 9007199254740993 } ] }, "valid": false, "layer": "schema" },
+    { "name": "overlays unsupported in v1", "base": "two-span", "merge_patch": { "overlays": [ { "kind": "logo" } ] }, "valid": false, "layer": "schema" },
+    { "name": "unknown top-level field", "base": "two-span", "merge_patch": { "speed": 2 }, "valid": false, "layer": "schema" },
+    { "name": "empty spans", "base": "two-span", "merge_patch": { "spans": [], "crop_tracks": [] }, "valid": false, "layer": "schema" },
+    { "name": "bad color", "base": "two-span", "merge_patch": { "captions": { "style": { "fill": "white" } } }, "valid": false, "layer": "schema" },
+    { "name": "zero-length span", "base": "two-span", "merge_patch": { "spans": [
+      { "id": "span-a", "source_start_us": 10000000, "source_end_us": 10000000 } ], "expected_output_duration_us": 1 }, "valid": false, "layer": "semantic", "error_code": "span.invalid_interval" },
+    { "name": "duplicate span id", "base": "two-span", "merge_patch": { "spans": [
+      { "id": "span-a", "source_start_us": 10000000, "source_end_us": 20000000 },
+      { "id": "span-a", "source_start_us": 30000000, "source_end_us": 40000000 } ] }, "valid": false, "layer": "semantic", "error_code": "span.duplicate_id" },
+    { "name": "span past asset end", "base": "two-span", "merge_patch": { "spans": [
+      { "id": "span-a", "source_start_us": 10000000, "source_end_us": 20000000 },
+      { "id": "span-b", "source_start_us": 55000000, "source_end_us": 65000000 } ] }, "valid": false, "layer": "semantic", "error_code": "span.out_of_bounds" },
+    { "name": "duration mismatch", "base": "two-span", "merge_patch": { "expected_output_duration_us": 19999999 }, "valid": false, "layer": "semantic", "error_code": "duration.mismatch" },
+    { "name": "crop on unknown span", "base": "two-span", "merge_patch": { "crop_tracks": [
+      { "span_id": "span-z", "mode": "manual", "keyframes": [ { "source_time_us": 10000000, "x": 0, "y": 0, "width": 0.5, "height": 1 } ] } ] }, "valid": false, "layer": "semantic", "error_code": "crop.unknown_span" },
+    { "name": "two crop tracks for one span", "base": "two-span", "merge_patch": { "crop_tracks": [
+      { "span_id": "span-a", "mode": "manual", "keyframes": [ { "source_time_us": 10000000, "x": 0, "y": 0, "width": 0.5, "height": 1 } ] },
+      { "span_id": "span-a", "mode": "manual", "keyframes": [ { "source_time_us": 11000000, "x": 0, "y": 0, "width": 0.5, "height": 1 } ] } ] }, "valid": false, "layer": "semantic", "error_code": "crop.duplicate_track" },
+    { "name": "crop keyframe outside span", "base": "two-span", "merge_patch": { "crop_tracks": [
+      { "span_id": "span-a", "mode": "manual", "keyframes": [ { "source_time_us": 25000000, "x": 0, "y": 0, "width": 0.5, "height": 1 } ] } ] }, "valid": false, "layer": "semantic", "error_code": "crop.keyframe_outside_span" },
+    { "name": "crop keyframes unordered", "base": "two-span", "merge_patch": { "crop_tracks": [
+      { "span_id": "span-a", "mode": "manual", "keyframes": [
+        { "source_time_us": 12000000, "x": 0, "y": 0, "width": 0.5, "height": 1 },
+        { "source_time_us": 11000000, "x": 0, "y": 0, "width": 0.5, "height": 1 } ] } ] }, "valid": false, "layer": "semantic", "error_code": "crop.keyframes_unordered" },
+    { "name": "crop rectangle exceeds frame", "base": "two-span", "merge_patch": { "crop_tracks": [
+      { "span_id": "span-a", "mode": "manual", "keyframes": [ { "source_time_us": 10000000, "x": 0.8, "y": 0, "width": 0.31640625, "height": 1 } ] } ] }, "valid": false, "layer": "semantic", "error_code": "crop.out_of_bounds" }
+  ]
+}

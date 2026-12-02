@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "source_asset_id": "asset-demo",
+  "canvas": {
+    "width": 1080,
+    "height": 1920,
+    "fps_num": 30000,
+    "fps_den": 1001
+  },
+  "spans": [
+    {
+      "id": "span-a",
+      "source_start_us": 10000000,
+      "source_end_us": 20000000
+    },
+    {
+      "id": "span-b",
+      "source_start_us": 30000000,
+      "source_end_us": 40000000
+    }
+  ],
+  "caption_track": {
+    "transcript_version": "transcript-1",
+    "font_asset_id": "licensed-font-1",
+    "font_size_px": 60,
+    "safe_margin_px": 96
+  },
+  "crop_tracks": [
+    {
+      "span_id": "span-a",
+      "keyframes": [
+        {
+          "source_time_us": 10000000,
+          "x": 0.34,
+          "y": 0,
+          "width": 0.31640625,
+          "height": 1
+        }
+      ]
+    }
+  ],
+  "overlays": [],
+  "audio": {
+    "gain_db": 0
+  },
+  "expected_output_duration_us": 20000000
+}

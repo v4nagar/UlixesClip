@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "revision": 3,
+  "source_asset_id": "asset-001",
+  "transcript_version_id": "transcript-001",
+  "canvas": { "width": 1080, "height": 1920, "fps_num": 30, "fps_den": 1 },
+  "spans": [
+    { "id": "span-a", "source_start_us": 10000000, "source_end_us": 20000000 },
+    { "id": "span-b", "source_start_us": 30000000, "source_end_us": 40000000 }
+  ],
+  "captions": {
+    "enabled": true,
+    "overrides": {},
+    "style": {
+      "font_asset_id": "font-001",
+      "font_size_px": 60,
+      "fill": "#FFFFFF",
+      "outline": "#000000",
+      "safe_margin_x_px": 80,
+      "safe_margin_y_px": 120
+    }
+  },
+  "crop_tracks": [
+    {
+      "span_id": "span-a",
+      "mode": "manual",
+      "keyframes": [
+        { "source_time_us": 10000000, "x": 0.34, "y": 0, "width": 0.31640625, "height": 1 }
+      ]
+    }
+  ],
+  "overlays": [],
+  "audio": { "gain_db": 0 },
+  "expected_output_duration_us": 20000000
+}

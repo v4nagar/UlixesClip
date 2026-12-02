@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ulixesclip.local/schemas/composition.schema.json",
+  "title": "Composition",
+  "description": "Canonical persisted clip composition, schema_version 1. Level A: one source asset, speed 1, hard cuts, no overlays. Times are integer microseconds on the source clock. Cross-field rules (span order, crop bounds, duration sum) are enforced by validateComposition in packages/timeline and workers/media.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "revision", "source_asset_id", "transcript_version_id", "canvas", "spans", "captions", "crop_tracks", "overlays", "audio", "expected_output_duration_us"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "revision": { "type": "integer", "minimum": 1 },
+    "source_asset_id": { "$ref": "#/$defs/id" },
+    "transcript_version_id": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+    "canvas": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height", "fps_num", "fps_den"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 16, "maximum": 4096, "multipleOf": 2 },
+        "height": { "type": "integer", "minimum": 16, "maximum": 4096, "multipleOf": 2 },
+        "fps_num": { "type": "integer", "minimum": 1, "maximum": 240000 },
+        "fps_den": { "type": "integer", "minimum": 1, "maximum": 10000 }
+      }
+    },
+    "spans": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "source_start_us", "source_end_us"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "source_start_us": { "$ref": "#/$defs/time_us" },
+          "source_end_us": { "$ref": "#/$defs/time_us" }
+        }
+      }
+    },
+    "captions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "overrides", "style"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "overrides": {
+          "description": "word_id -> corrected display text. Changes caption text only, never audio or timing.",
+          "type": "object",
+          "maxProperties": 20000,
+          "propertyNames": { "$ref": "#/$defs/id" },
+          "additionalProperties": { "type": "string", "maxLength": 200 }
+        },
+        "style": { "$ref": "#/$defs/caption_style" }
+      }
+    },
+    "crop_tracks": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["span_id", "mode", "keyframes"],
+        "properties": {
+          "span_id": { "$ref": "#/$defs/id" },
+          "mode": { "enum": ["manual", "auto"] },
+          "keyframes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2000,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["source_time_us", "x", "y", "width", "height"],
+              "properties": {
+                "source_time_us": { "$ref": "#/$defs/time_us" },
+                "x": { "type": "number", "minimum": 0, "maximum": 1 },
+                "y": { "type": "number", "minimum": 0, "maximum": 1 },
+                "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+                "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "overlays": { "type": "array", "maxItems": 0, "description": "Not supported in schema_version 1." },
+    "audio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gain_db"],
+      "properties": { "gain_db": { "type": "number", "minimum": -30, "maximum": 12 } }
+    },
+    "expected_output_duration_us": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" },
+    "time_us": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+    "caption_style": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["font_asset_id", "font_size_px", "fill", "outline", "safe_margin_x_px", "safe_margin_y_px"],
+      "properties": {
+        "font_asset_id": { "$ref": "#/$defs/id" },
+        "font_size_px": { "type": "integer", "minimum": 12, "maximum": 300 },
+        "fill": { "$ref": "#/$defs/color" },
+        "outline": { "$ref": "#/$defs/color" },
+        "safe_margin_x_px": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "safe_margin_y_px": { "type": "integer", "minimum": 0, "maximum": 1000 }
+      }
+    }
+  }
+}

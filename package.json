@@ -1,0 +1,21 @@
+{
+  "name": "ulixesclip",
+  "private": true,
+  "description": "UlixesClip - long video to short clip platform (see docs/SPEC.md)",
+  "packageManager": "pnpm@10.34.3",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "gen": "pnpm --filter @ulixes/contracts gen",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "test:py": "node scripts/run-py.mjs -m pytest workers/media/tests -q",
+    "check": "pnpm gen && pnpm build && pnpm test && pnpm test:py",
+    "setup:py": "node scripts/setup-py.mjs",
+    "dev:db": "pnpm --filter @ulixes/db dev-db",
+    "db:migrate": "pnpm --filter @ulixes/db migrate",
+    "test:db": "pnpm --filter @ulixes/db test:db"
+  }
+}

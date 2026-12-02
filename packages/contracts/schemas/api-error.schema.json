@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ulixesclip.local/schemas/api-error.schema.json",
+  "title": "ApiError",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["code", "message", "retryable", "request_id", "details"],
+  "properties": {
+    "code": { "type": "string", "pattern": "^[a-z][a-z0-9_.]{1,63}$" },
+    "message": { "type": "string", "maxLength": 1000 },
+    "retryable": { "type": "boolean" },
+    "request_id": { "type": "string", "maxLength": 128 },
+    "details": { "type": "object" }
+  }
+}
