@@ -9,6 +9,7 @@ import type { Config } from "./config.js";
 import { registerErrorHandler } from "./errors.js";
 import { authRoutes } from "./routes/auth.js";
 import { orgRoutes } from "./routes/orgs.js";
+import { clipRoutes } from "./routes/clips.js";
 import { projectRoutes } from "./routes/projects.js";
 import { storageRoutes } from "./routes/storage.js";
 import { uploadRoutes } from "./routes/uploads.js";
@@ -60,7 +61,7 @@ export async function buildApp(cfg: Config, sql: Sql, opts: { logger?: boolean }
     return reply.status(ok ? 200 : 503).send({ status: ok ? "ready" : "degraded", checks });
   });
 
-  for (const r of [authRoutes, orgRoutes, uploadRoutes, projectRoutes, storageRoutes]) {
+  for (const r of [authRoutes, orgRoutes, uploadRoutes, projectRoutes, clipRoutes, storageRoutes]) {
     await app.register(async (scope) => r(scope, deps));
   }
   return app;

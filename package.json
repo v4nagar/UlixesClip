@@ -12,7 +12,7 @@
     "build:web": "pnpm --filter @ulixes/web build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "test:py": "node scripts/run-py.mjs -m pytest workers/media/tests -q --ignore=workers/media/tests/test_probe_job.py",
+    "test:py": "node scripts/run-py.mjs -m pytest workers/media/tests -q -rs --ignore=workers/media/tests/test_probe_job.py --ignore=workers/media/tests/test_analyze_job.py",
     "check": "pnpm gen && pnpm build && pnpm typecheck && pnpm test && pnpm test:py",
     "setup:py": "node scripts/setup-py.mjs",
     "dev:db": "pnpm --filter @ulixes/db dev-db",
@@ -20,6 +20,7 @@
     "dev:web": "pnpm --filter @ulixes/web dev",
     "dev:worker": "node scripts/run-py.mjs -m ulixes_media.worker",
     "db:migrate": "pnpm --filter @ulixes/db migrate",
-    "test:db": "pnpm --filter @ulixes/db test:db && pnpm --filter @ulixes/api test:db && node scripts/run-py.mjs -m pytest workers/media/tests/test_probe_job.py -q -rs"
+    "test:db": "pnpm --filter @ulixes/db test:db && pnpm --filter @ulixes/api test:db && node scripts/run-py.mjs -m pytest workers/media/tests/test_probe_job.py workers/media/tests/test_analyze_job.py -q -rs",
+    "models:download": "node scripts/run-py.mjs -m ulixes_media.models download"
   }
 }

@@ -8,7 +8,7 @@ Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last upd
 |---|---|---|
 | M0 Environment and contracts | verified | Contracts, timing (TS+Py), migrations, Postgres, storage and job-queue round trips all exercised (storage/queue via M1 tests). |
 | M1 Identity, upload, persistent projects | verified | Gate met: real uploaded video probed and playable after API restart; cross-tenant denial and interrupted-upload tests pass. |
-| M2 Real speech and clip suggestions | not_started | `project.analyze` jobs are queued but no worker handles them yet; UI says so. |
+| M2 Real speech and clip suggestions | verified | Gate met on generated (TTS) speech: real faster-whisper transcript → baseline candidates anchored to word IDs → valid compositions; invalid model IDs rejected (fake-client tests). Human-speech and Hindi fixtures still pending; live model-assisted curation is `blocked_external` (no API key). |
 | M3 Previews, captions, exports | not_started | |
 | M4 Reversible editor | not_started | |
 | M5 Core reliability and local release | not_started | |
@@ -27,11 +27,15 @@ See [DECISIONS.md](DECISIONS.md) D-002.
 | Timeline vectors + edit ops (TS) | `pnpm check` | 70 passed |
 | Migration files | `pnpm check` | 1 passed |
 | API unit (config/prod guards, idempotency hash, cursor, URL signing, traversal) | `pnpm check` | 6 passed |
-| Worker: shared vectors + real ffprobe/ffmpeg on synthetic normal/silent/rotated/corrupt/truncated/audio-only fixtures | `pnpm check` | 39 passed |
+| Worker: shared vectors + real ffprobe/ffmpeg on synthetic normal/silent/rotated/corrupt/truncated/audio-only fixtures | `pnpm check` | 39 passed (53 total with M2) |
 | Schema invariants on real Postgres | `pnpm test:db` | 6 passed |
 | API integration on real Postgres + real storage (auth, CSRF, UPLOAD-01, idempotency, projects, AUTH-01, AUTH-02, signed URLs) | `pnpm test:db` | 11 passed |
 | Worker `asset.probe` job on real Postgres (ready, corrupt, checksum mismatch, deletion wins, stale-heartbeat recovery) | `pnpm test:db` | 5 passed |
-| Typecheck all packages incl. web | `pnpm check` | clean |
+| Worker (M2): sentence segmentation, duration bounds, dedup, focus ranking, no-speech messages, padding, composition validity; model-v1 validation (unknown/reversed/too-short IDs, one repair round, transcript delimited as data, API errors → fallback) via a fake client | `pnpm check` | 12 passed |
+| Worker (M2): real ASR, faster-whisper `tiny` on the speech fixture — WER < 10 %, word times on the source clock with a 20 s offset, window vs full-file timing agreement < 300 ms | `pnpm check` | 2 passed |
+| API integration (M2): clips list, clip composition + revisions, transcript, cross-tenant 404, deleted project 404 | `pnpm test:db` | 1 passed (12 total) |
+| Worker `project.analyze` on real Postgres: speechless source, cancel during ASR wins, delete during ASR wins, missing model fails actionably, per-workspace concurrency limit, **gate** (real ASR → valid clips, transcript reuse) | `pnpm test:db` | 7 passed (12 total) |
+| Typecheck all packages incl. web; production web build | `pnpm check`, `pnpm build:web` | clean |
 
 ## Live stack evidence (2026-12-03)
 
@@ -47,6 +51,19 @@ Stack: `pnpm dev:db`, `pnpm dev:api`, `pnpm dev:worker`, `pnpm dev:web`. Fixture
 - API process killed and restarted: session, project list, thumbnail and proxy playback all persisted.
 - Phone width (375 px): no horizontal overflow; detail page layout bug found and fixed (two forced columns).
 
+### M2 live evidence (2026-12-03)
+
+Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speech-fixture.ps1` from the original script
+`fixtures/speech/three-habits.txt` (Windows TTS voice + FFmpeg test pattern; includes a prompt-injection sentence for AI-01).
+
+- ASR benchmark (`python -m ulixes_media.quality`), CPU int8, beam 1: `tiny` RTF 0.08, WER 0.000; `small` RTF 0.41, WER 0.013.
+- `node scripts/e2e-m2.mjs .data/fixtures/three-habits.mp4` through the web proxy: all checks passed — QUEUED → ANALYZING → CURATING → READY
+  in 40.8 s (`small`, incl. queueing; RTF 0.44), 227 words, 3 baseline suggestions, each anchored to real word IDs with a matching composition
+  span, pairwise overlap ≤ 4.9 s, other tenant gets 404 for clips/clip/transcript.
+- Browser: project page shows stage progress, transcript summary, ranked clips with score, "Baseline rules" badge, explanation, time range and
+  transcript excerpt; "Play range" seeks the source proxy to the clip start and pauses at the clip end (verified 9.4 s → paused at 29.89 s for a
+  29.8 s end). No horizontal overflow at 375 px.
+
 ## Acceptance test map
 
 | ID | Status | Evidence |
@@ -59,18 +76,26 @@ Stack: `pnpm dev:db`, `pnpm dev:api`, `pnpm dev:worker`, `pnpm dev:web`. Fixture
 | EDIT-01 | in_progress | pure CAS in `applyOperation`; transactional API test pending M4 |
 | JOB-01 | in_progress | stale-heartbeat recovery verified; kill-between-upload-and-commit test pending M5 |
 | DELETE-01 | in_progress | DB trigger + worker "deletion wins" verified; signed media URLs stop working once the asset is deleted |
+| ASR-01 | in_progress | configured faster-whisper returns actual words/timings from real audio (no substitution); fixture is synthetic TTS speech — a licensed human-speech recording (EN, then HI) is still needed |
+| AI-01 | verified (baseline) / in_progress (model) | injection sentence in the fixture stays transcript text: baseline has no privileged actions; model-v1 sends the transcript inside delimited tags with a data-only instruction (asserted); untested against a live model (no key) |
+| CLIP-01 | verified | model-v1 output with unknown, reversed or out-of-range sentence IDs is rejected, one repair round, remaining invalid items dropped, API failure → baseline fallback with a recorded note |
 | URL-01 | not_started | URL import intentionally not built (spec §7: local uploads first) |
 | Others | not_started | |
 
 ## Known gaps / limitations
-- No transcription or clip generation yet (M2). Projects stay `QUEUED`.
+- Clips play their range in the source proxy; rendered 9:16 previews with captions arrive in M3. Compositions use the fit/letterbox fallback (no face crop yet).
+- Baseline curation measures structure only (complete sentences, pauses, speech coverage, duration fit, opening cues, focus keywords); it makes no
+  claims about content quality. Numbers read as "1." count as sentences, which inflates the sentence count in explanations.
+- ASR accuracy is verified on synthetic speech only; Hindi is untested.
+- Model-assisted curation (`CURATION_MODE=model`) is implemented and validated against a fake client but has not run against the live API.
+- Long sources: ASR runs on the whole selected interval in one pass (no chunked progress checkpoints); a 2 h source on `small` would take ~50 min on this CPU.
 - Asset deletion is only reachable by aborting an upload; deleting a project keeps its source asset (asset deletion UI/API and retention sweeper in M5).
 - Physical cleanup of deleted media is not implemented yet (access is revoked immediately; bytes remain on disk).
 - Login throttling is in-process memory only (single API instance).
 - No SSE; the documented polling endpoint `GET /v1/projects/:id/events` is used.
-- Concurrent-analysis limit (2 per workspace) and credit reservation are not enforced yet (M2 worker / M6).
+- Credit reservation is not enforced yet (M6). The 2-per-workspace analysis limit is enforced in the job claim.
 - Stopping `pnpm dev:api` from some Windows shells can leave the `tsx` child running; kill it if port 4000 stays busy.
 
 ## Next step
-M2: faster-whisper CPU transcription worker for `project.analyze` (ASR audio extraction, word timings on the source clock,
-transcript artifact), baseline candidate generation, initial clip compositions; needs a licensed real-speech fixture for ASR-01.
+M3: render worker for previews and exports (FFmpeg filter graph from compositions, burned captions incl. Devanagari, automatic face crop with
+fallback), honoring TIME-01/02 at render level. Also wanted: a licensed human-speech recording (EN + HI) to close ASR-01.

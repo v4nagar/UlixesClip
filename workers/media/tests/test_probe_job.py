@@ -10,24 +10,10 @@ import uuid
 import psycopg
 import pytest
 
-from ulixes_media.config import REPO_ROOT
-from ulixes_media.jobs import connect
 from ulixes_media.worker import run_one
 
 URL = os.environ.get("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="TEST_DATABASE_URL not set (db tests reported as NOT RUN)")
-
-
-@pytest.fixture(scope="module")
-def db():
-    assert "test" in URL, "refusing to reset a non-test database"
-    with psycopg.connect(URL, autocommit=True) as c:
-        c.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
-        for f in sorted((REPO_ROOT / "infra" / "migrations").glob("*.sql")):
-            c.execute(f.read_text("utf8"))
-    conn = connect(URL)
-    yield conn
-    conn.close()
 
 
 def seed(db, cfg, src, *, sha=None, state="VALIDATING"):

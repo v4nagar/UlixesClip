@@ -112,3 +112,12 @@ def handle(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat) -> No
             emit(cur, job.organization_id, "asset.ready", "asset", job.resource_id, {"state": "READY", "duration_us": info.duration_us})
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def on_final_failure(conn: psycopg.Connection, job: Job) -> None:
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute(
+            """UPDATE assets SET state='FAILED', failure='{"code":"worker.error","message":"Processing failed after several attempts."}'::jsonb,
+                   updated_at=now() WHERE organization_id=%s AND id=%s AND state='VALIDATING' AND deleted_at IS NULL""",
+            (job.organization_id, job.resource_id),
+        )

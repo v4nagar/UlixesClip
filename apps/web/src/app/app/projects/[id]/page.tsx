@@ -22,6 +22,7 @@ interface Detail {
     title: string;
     state: string;
     failure: { message: string } | null;
+    stage_detail: { stage?: string; clip_count?: number; method?: string; language?: string; words?: number; message?: string; note?: string } | null;
     source_start_us: number;
     source_end_us: number;
     recipe_snapshot: { language: string; clip_min_s: number; clip_max_s: number; aspect: string; prompt?: string };
@@ -39,11 +40,35 @@ interface Detail {
   event_cursor: number;
 }
 
+interface Clip {
+  id: string;
+  title: string;
+  rank: number;
+  score: number | null;
+  score_method: string;
+  explanation: string;
+  source_start_us: number;
+  source_end_us: number;
+  preview_state: string;
+}
+interface Word {
+  id: string;
+  source_start_us: number;
+  source_end_us: number;
+  text_original: string;
+  text_corrected: string | null;
+}
+
+const fmtClock = (us: number) => {
+  const s = us / 1e6;
+  return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+};
+const methodLabel = (m: string) => (m.startsWith("baseline") ? "Baseline rules" : m.startsWith("model") ? "Model-assisted" : m);
+
 const STAGES: Array<{ key: string; label: string }> = [
   { key: "QUEUED", label: "Queued" },
   { key: "ANALYZING", label: "Transcribing" },
   { key: "CURATING", label: "Finding clips" },
-  { key: "PREVIEWING", label: "Rendering previews" },
   { key: "READY", label: "Ready" },
 ];
 const ACTIVE = ["QUEUED", "ANALYZING", "CURATING", "PREVIEWING", "CANCEL_REQUESTED"];
@@ -56,12 +81,25 @@ export default function ProjectPage() {
   const [error, setError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
   const cursor = useRef(0);
+  const video = useRef<HTMLVideoElement>(null);
+  const stopAt = useRef<number | null>(null);
+  const [clips, setClips] = useState<Clip[] | null>(null);
+  const [words, setWords] = useState<Word[] | null>(null);
+  const [playing, setPlaying] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       const r = await api<Detail>("GET", `/v1/projects/${id}`);
       setD(r);
       cursor.current = r.event_cursor;
+      if (r.project.state === "READY") {
+        const [c, t] = await Promise.all([
+          api<{ items: Clip[] }>("GET", `/v1/projects/${id}/clips`),
+          api<{ words: Word[] }>("GET", `/v1/projects/${id}/transcript`).catch(() => null),
+        ]);
+        setClips(c.items);
+        setWords(t?.words ?? null);
+      }
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) setNotFound(true);
       else setError(e instanceof ApiError ? e.message : "Failed to load project.");
@@ -107,6 +145,31 @@ export default function ProjectPage() {
   const analyze = jobs.find((j) => j.type === "project.analyze");
   const idx = STAGES.findIndex((s) => s.key === p.state);
 
+  function playClip(c: Clip) {
+    const v = video.current;
+    if (!v) return;
+    stopAt.current = c.source_end_us / 1e6;
+    v.currentTime = c.source_start_us / 1e6;
+    setPlaying(c.id);
+    void v.play();
+    v.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  function onTime() {
+    const v = video.current;
+    if (v && stopAt.current !== null && v.currentTime >= stopAt.current) {
+      v.pause();
+      stopAt.current = null;
+      setPlaying(null);
+    }
+  }
+  const clipText = (c: Clip) =>
+    words
+      ?.filter((w) => w.source_start_us >= c.source_start_us && w.source_end_us <= c.source_end_us)
+      .map((w) => w.text_corrected ?? w.text_original)
+      .join(" ");
+  const detail = p.stage_detail ?? {};
+  const pct = analyze && analyze.progress_total ? Math.min(100, Math.round((100 * analyze.progress_done) / analyze.progress_total)) : null;
+
   async function act(kind: "cancel" | "delete") {
     if (kind === "delete" && !confirm("Delete this project? Its clips and exports will no longer be accessible.")) return;
     try {
@@ -148,7 +211,15 @@ export default function ProjectPage() {
       <div className="detail-grid">
         <section className="card stack">
           {asset?.media?.proxy ? (
-            <video src={asset.media.proxy.url} controls preload="metadata" poster={asset.media.thumbnail?.url} />
+            <video
+              ref={video}
+              src={asset.media.proxy.url}
+              controls
+              preload="metadata"
+              poster={asset.media.thumbnail?.url}
+              onTimeUpdate={onTime}
+              onPause={() => setPlaying(null)}
+            />
           ) : (
             <div className="alert info">Preview not available.</div>
           )}
@@ -170,11 +241,26 @@ export default function ProjectPage() {
               </li>
             ))}
           </ol>
-          {p.state === "QUEUED" && analyze?.state === "QUEUED" && (
-            <div className="alert warn">
-              Waiting for the analysis worker. Transcription and clip generation are not implemented yet (milestone M2), so this project will stay queued.
+          {p.state === "QUEUED" && analyze?.state === "QUEUED" && <div className="alert info">Waiting for a free analysis worker…</div>}
+          {(p.state === "ANALYZING" || p.state === "CURATING") && (
+            <div className="stack" style={{ gap: 4 }}>
+              <div className="sub">
+                {analyze?.stage === "extracting_audio" ? "Extracting audio" : p.state === "ANALYZING" ? "Transcribing speech" : "Finding clips in the transcript"}
+                {pct !== null && p.state === "ANALYZING" ? ` · ${pct}%` : "…"}
+              </div>
+              {pct !== null && p.state === "ANALYZING" && (
+                <div className="bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+                  <div style={{ width: `${pct}%` }} />
+                </div>
+              )}
             </div>
           )}
+          {p.state === "READY" && detail.words !== undefined && (
+            <div className="sub">
+              Transcribed {detail.words} words{detail.language ? ` (${detail.language})` : ""} · {detail.clip_count ?? 0} suggestion{detail.clip_count === 1 ? "" : "s"}
+            </div>
+          )}
+          {detail.note && <div className="alert info">{detail.note}</div>}
           {analyze?.state === "RETRY_WAIT" && <div className="alert warn">A temporary problem occurred; retrying automatically (attempt {analyze.attempt}).</div>}
           {p.state === "FAILED" && <div className="alert bad">{p.failure?.message ?? analyze?.error?.message ?? "Processing failed."}</div>}
           {p.state === "CANCELED" && <div className="alert info">Processing was canceled.</div>}
@@ -197,9 +283,41 @@ export default function ProjectPage() {
         </section>
       </div>
 
-      <section className="card">
-        <h2>Clips</h2>
-        <p className="sub">{p.state === "READY" ? "No clips were found." : "Clip suggestions will appear here when processing finishes."}</p>
+      <section className="card stack">
+        <div className="topline">
+          <h2>Clips</h2>
+          {clips && clips.length > 0 && <span className="sub">Playing a clip previews its range in the source video. Rendered vertical previews arrive in a later milestone.</span>}
+        </div>
+        {p.state !== "READY" && <p className="sub">Clip suggestions will appear here when processing finishes.</p>}
+        {p.state === "READY" && clips?.length === 0 && <div className="alert info">{detail.message ?? "No clips were found."}</div>}
+        {clips && clips.length > 0 && (
+          <ol className="clips">
+            {clips.map((c) => (
+              <li key={c.id} className={`clip ${playing === c.id ? "playing" : ""}`}>
+                <div className="clip-head">
+                  <span className="clip-rank">#{c.rank + 1}</span>
+                  <strong className="clip-title">{c.title}</strong>
+                  {c.score !== null && (
+                    <span className="clip-score" title="Ranking score for this suggestion (0–100)">
+                      {c.score.toFixed(0)}
+                    </span>
+                  )}
+                </div>
+                <div className="row sub" style={{ flexWrap: "wrap", gap: 8 }}>
+                  <span className="badge">{methodLabel(c.score_method)}</span>
+                  <span>
+                    {fmtClock(c.source_start_us)}–{fmtClock(c.source_end_us)} · {((c.source_end_us - c.source_start_us) / 1e6).toFixed(1)} s
+                  </span>
+                  <button className="btn" onClick={() => playClip(c)} disabled={!asset?.media?.proxy}>
+                    {playing === c.id ? "Playing…" : "▶ Play range"}
+                  </button>
+                </div>
+                <p className="sub" style={{ margin: 0 }}>{c.explanation}</p>
+                {clipText(c) && <blockquote className="clip-text">{clipText(c)}</blockquote>}
+              </li>
+            ))}
+          </ol>
+        )}
       </section>
     </div>
   );

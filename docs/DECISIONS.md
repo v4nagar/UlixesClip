@@ -59,3 +59,26 @@ Credit reservation at project creation is deferred to M6 (no credit grants exist
 
 ## D-006 — Credit rounding follows the spec, not the starter pack (2026-12-03)
 Starter `pipeline.py` floored minutes (copying a competitor's web behaviour). Spec §11 policy is used: `max(1, ceil(duration_us / 60_000_000))`.
+
+## D-011 — M2 ASR: faster-whisper on CPU, models downloaded on demand (2026-12-03)
+faster-whisper (CTranslate2, int8, beam 1, VAD on, `condition_on_previous_text=False`) with `small` as the default model (RTF 0.41 on
+this i5, WER 0.013 on the fixture); `tiny` is used by tests. Models are not committed: `pnpm models:download <name>` stores them under
+`.data/models` (or `ASR_MODELS_DIR`); a missing model fails the project with an actionable message instead of retrying. Audio is extracted
+with FFmpeg to 16 kHz mono WAV and passed as samples, bypassing PyAV (PyAV 19 broke faster-whisper's decoder call). Word times are offset
+to the source clock and clamped/monotonic before schema validation.
+
+## D-012 — Speech fixture generated locally (2026-12-03)
+No licensed human-speech recording was available, so `scripts/make-speech-fixture.ps1` renders an original script with Windows TTS. It gives
+an exact reference text for WER and contains an injection sentence for AI-01. It is honest evidence that the ASR path works on real audio,
+not evidence of accuracy on natural speech; ASR-01 stays open until a human recording is added.
+
+## D-013 — Curation: baseline-v1 by default, model-v1 optional (2026-12-03)
+Baseline rules choose whole-sentence runs within the requested duration and rank them on measurable features with unvalidated default
+weights; explanations describe only those measurements. `CURATION_MODE=model` asks Claude (`claude-opus-5-5`, structured JSON output,
+effort `medium`) to pick sentence-ID ranges from bounded transcript windows; the worker maps IDs back to word IDs and times, validates
+everything, allows one repair round, and falls back to baseline (with a note on the project) on any API problem. Suggestions must share
+< 20 % IoU and < 25 % of the shorter clip (tightened after the first live run showed 17 s overlaps).
+
+## D-014 — Initial compositions (2026-12-03)
+One span padded up to 120 ms before / 250 ms after speech (never past the neighbouring word or the selected interval), canvas fixed at
+30/1 fps per aspect, captions enabled with the default style, no crop track (= documented fit fallback until M3 adds face framing).

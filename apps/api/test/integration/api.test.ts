@@ -230,6 +230,52 @@ describe("projects", () => {
   });
 });
 
+describe("clip suggestions and transcript", () => {
+  it("lists clips, shows composition + revisions and transcript; other tenants and deleted projects get 404", async () => {
+    const a = await signup("clipper");
+    const b = await signup("outsider");
+    const assetId = await readyAsset(a);
+    const p = (await a.req("POST", "/v1/projects", { asset_id: assetId, recipe }, { "idempotency-key": key() })).json();
+    expect((await a.req("GET", `/v1/projects/${p.id}/clips`)).json().items).toEqual([]);
+    expect((await a.req("GET", `/v1/projects/${p.id}/transcript`)).statusCode).toBe(404);
+
+    // Simulate the analyze worker's committed result (worker behaviour is tested in workers/media tests).
+    const words = [{ id: "w000001", source_start_us: 1_000_000, source_end_us: 1_400_000, text_original: "Hello.", text_corrected: null, language: "en", speaker_id: null, confidence: 0.9 }];
+    const wordsKey = `orgs/${a.orgId}/assets/${assetId}/transcripts/t.json`;
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    const { dirname } = await import("node:path");
+    const file = join(storageDir, "objects", ...wordsKey.split("/"));
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ schema_version: 1, language: "en", provider: "faster-whisper", model: "tiny", words }));
+    const [run] = await sql`INSERT INTO analysis_runs (organization_id, project_id, attempt, versions, input_hash, status)
+                            VALUES (${a.orgId}, ${p.id}, 1, '{}', 'h', 'SUCCEEDED') RETURNING id`;
+    const [tv] = await sql`INSERT INTO transcript_versions (organization_id, analysis_run_id, language, words_object_key, word_count, checksum)
+                           VALUES (${a.orgId}, ${run!.id}, 'en', ${wordsKey}, 1, 'c') RETURNING id`;
+    const [clip] = await sql`INSERT INTO clips (organization_id, project_id, title, rank, score, score_method, explanation, source_start_us, source_end_us, transcript_version_id)
+                             VALUES (${a.orgId}, ${p.id}, 'Hello', 0, 72.5, 'baseline-v1', 'Baseline rules: test.', 900000, 1650000, ${tv!.id}) RETURNING id`;
+    const comp = { schema_version: 1, revision: 1, spans: [{ id: "span-1", source_start_us: 900000, source_end_us: 1650000 }] };
+    await sql`INSERT INTO clip_revisions (organization_id, clip_id, revision, composition, content_hash, operation_type)
+              VALUES (${a.orgId}, ${clip!.id}, 1, ${sql.json(comp)}, 'h', 'initial')`;
+
+    const list = (await a.req("GET", `/v1/projects/${p.id}/clips`)).json().items;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: clip!.id, score: 72.5, score_method: "baseline-v1", source_start_us: 900000, source_end_us: 1650000 });
+    const one = (await a.req("GET", `/v1/clips/${clip!.id}`)).json();
+    expect(one.composition).toEqual(comp);
+    expect(one.revisions).toEqual([expect.objectContaining({ revision: 1, operation_type: "initial" })]);
+    const t = (await a.req("GET", `/v1/projects/${p.id}/transcript`)).json();
+    expect(t).toMatchObject({ transcript_version_id: tv!.id, language: "en", model: "tiny", words });
+
+    for (const path of [`/v1/projects/${p.id}/clips`, `/v1/clips/${clip!.id}`, `/v1/projects/${p.id}/transcript`]) {
+      const r = await b.req("GET", path);
+      expect(r.statusCode, path).toBe(404);
+      expect(r.body).not.toContain("Hello");
+    }
+    expect((await a.req("DELETE", `/v1/projects/${p.id}`)).statusCode).toBe(204);
+    expect((await a.req("GET", `/v1/clips/${clip!.id}`)).statusCode).toBe(404);
+  });
+});
+
 describe("AUTH-01 / AUTH-02 tenant isolation and roles", () => {
   it("another tenant gets non-disclosing 404s and no media URLs", async () => {
     const a = await signup("alice");

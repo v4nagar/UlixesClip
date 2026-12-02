@@ -11,10 +11,14 @@ dependencies = [
   "jsonschema>=4.23",
   "referencing>=0.35",
   "psycopg[binary]>=3.2",
+  "numpy>=1.26",
+  "faster-whisper>=1.1",
+  "huggingface_hub>=0.23",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3"]
+model-curation = ["anthropic>=0.70"]
 
 [tool.setuptools.packages.find]
 include = ["ulixes_media*"]

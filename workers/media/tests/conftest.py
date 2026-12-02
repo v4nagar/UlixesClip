@@ -4,7 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from ulixes_media.config import Config, load_dotenv, _tool
+import psycopg
+
+from ulixes_media.config import REPO_ROOT, Config, load_dotenv, _tool
+from ulixes_media.jobs import connect
 
 load_dotenv()
 
@@ -53,3 +56,19 @@ def cfg(tmp_path, ff):
         max_source_duration_us=2 * 3600 * 1_000_000,
         heartbeat_seconds=0.5,
     )
+
+
+@pytest.fixture(scope="module")
+def db():
+    """Fresh schema from infra/migrations in the TEST database (never a dev database)."""
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("TEST_DATABASE_URL not set")
+    assert "test" in url, "refusing to reset a non-test database"
+    with psycopg.connect(url, autocommit=True) as c:
+        c.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
+        for f in sorted((REPO_ROOT / "infra" / "migrations").glob("*.sql")):
+            c.execute(f.read_text("utf8"))
+    conn = connect(url)
+    yield conn
+    conn.close()

@@ -62,6 +62,9 @@ def recover_stale(conn: psycopg.Connection, stale_after_seconds: int) -> int:
         return len(rows)
 
 
+ANALYZE_PER_ORG = int(os.environ.get("ANALYZE_CONCURRENCY_PER_ORG", "2"))
+
+
 def claim(conn: psycopg.Connection, types: list[str]) -> Job | None:
     with conn.transaction(), conn.cursor() as cur:
         cur.execute(
@@ -71,13 +74,16 @@ def claim(conn: psycopg.Connection, types: list[str]) -> Job | None:
             FROM (
               SELECT organization_id, id FROM jobs
               WHERE state IN ('QUEUED','RETRY_WAIT') AND run_after <= now() AND type = ANY(%s)
+                AND (type <> 'project.analyze' OR (
+                  SELECT count(*) FROM jobs r WHERE r.organization_id = jobs.organization_id
+                    AND r.type = 'project.analyze' AND r.state = 'RUNNING') < %s)
               ORDER BY run_after, created_at
               FOR UPDATE SKIP LOCKED LIMIT 1
             ) c
             WHERE j.organization_id = c.organization_id AND j.id = c.id
             RETURNING j.organization_id, j.id, j.type, j.resource_id, j.attempt, j.max_attempts, j.input
             """,
-            (WORKER_ID, types),
+            (WORKER_ID, types, ANALYZE_PER_ORG),
         )
         row = cur.fetchone()
         if not row:

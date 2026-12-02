@@ -8,7 +8,7 @@ import time
 import traceback
 
 from .config import Config
-from .handlers import HANDLERS
+from .handlers import FINAL_FAILURE, HANDLERS
 from .jobs import Heartbeat, claim, connect, recover_stale, retry_or_fail, WORKER_ID
 from .media import Cancelled
 
@@ -29,13 +29,8 @@ def run_one(cfg: Config, conn, types: list[str]) -> bool:
         except Exception as e:  # infrastructure/unexpected: bounded retry
             log.error("job %s failed: %s\n%s", job.id, e, traceback.format_exc())
             state = retry_or_fail(conn, job, {"code": "worker.error", "message": "Processing failed unexpectedly."})
-            if state == "FAILED" and job.type == "asset.probe":
-                with conn.transaction(), conn.cursor() as cur:
-                    cur.execute(
-                        """UPDATE assets SET state='FAILED', failure='{"code":"worker.error","message":"Processing failed after several attempts."}'::jsonb,
-                               updated_at=now() WHERE organization_id=%s AND id=%s AND state='VALIDATING' AND deleted_at IS NULL""",
-                        (job.organization_id, job.resource_id),
-                    )
+            if state == "FAILED" and job.type in FINAL_FAILURE:
+                FINAL_FAILURE[job.type](conn, job)
     return True
 
 
