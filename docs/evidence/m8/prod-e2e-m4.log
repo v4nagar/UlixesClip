@@ -1,0 +1,24 @@
+PASS project READY in 55.1s
+PASS clip r1: 38.99 s, 92 words
+PASS correction "a" -> "CORRECTED" saved as r2
+PASS cut "writing things down. Every morning I" (2.78 s) -> 2 segments, r3
+PASS reorder segments -> r4
+PASS manual framing on the first segment -> r5
+PASS undo x2 -> r7: crop gone, original order, redo available
+PASS redo -> r8: reordered again (r5 crop stays undone)
+PASS concurrent edits on r8: one saved, one 409 with current revision 9
+PASS reload returns r9 unchanged (gain -2 dB)
+PASS preview of r9 ready in 8.2s
+PASS preview duration 36.200 s = composition 36.210 s
+PASS edit while export runs -> r10
+PASS export READY for r9 in 26.4s 
+PASS exported revision still in history
+PASS export is r9: 36.200 s, 1086 frames (r9 = 36.210 s; r10 would be 2 s shorter)
+PASS export decodes cleanly 
+PASS SRT carries the caption correction "CORRECTED"
+PASS SRT no longer contains the cut words "things down. Every"
+PASS reordered: export opens with the segment after the cut ("write the three tasks that matter most.")
+
+files: C:\Users\KMCPC~1\AppData\Local\Temp\ulixes-e2e-m4-vFIVSV
+editor: http://localhost:3000/app/clips/609f39bc-6fba-49e4-9229-36fb871a3b1d
+all checks passed

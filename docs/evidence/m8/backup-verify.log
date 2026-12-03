@@ -1,0 +1,6 @@
+tables: 29/29 identical; objects: 143/143 intact; missing live references: 0
+BACKUP VERIFIED
+
+real	0m10.191s
+user	0m0.091s
+sys	0m0.184s

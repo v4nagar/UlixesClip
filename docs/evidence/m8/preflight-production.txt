@@ -1,0 +1,17 @@
+PASS  node_version             Node 24.22.1 (need 22+)
+PASS  config                   configuration loads in production mode
+PASS  auth_secret              AUTH_SECRET is set (32+ chars, not a placeholder)
+PASS  https_origin             APP_ORIGIN is https
+PASS  metrics_token            METRICS_TOKEN is set
+PASS  env_not_committed        no environment file is tracked by git
+PASS  database                 database reachable
+PASS  database_utf8            database encoding is UTF8
+PASS  migrations               all migrations applied
+WARN  database_role            the app connects as a superuser; use a role that owns only its database
+PASS  storage                  storage writable; 15.7 GiB free (32%)
+PASS  ffmpeg                   ffmpeg from FFMPEG_PATH
+PASS  ffprobe                  ffprobe from FFPROBE_PATH
+PASS  asr_model                ASR model small present
+PASS  billing                  billing not configured (everyone on Free)
+PASS  publishing               YouTube publishing not configured
+production rules: 0 failed, 1 warning(s), 15 passed

@@ -1,0 +1,49 @@
+{
+  "measured_at": "2026-12-03T08:24:53Z",
+  "corpus": {
+    "media": "three-habits.mp4",
+    "audio_extract_seconds": 0.18,
+    "reference": "fixtures/speech/three-habits.txt",
+    "kind": "synthetic TTS, English, one speaker"
+  },
+  "hardware": {
+    "cpu": "Intel64 Family 6 Model 78 Stepping 3, GenuineIntel",
+    "logical_cpus": 4,
+    "os": "Windows-10-10.0.19045-SP0",
+    "gpu": null
+  },
+  "settings": {
+    "device": "cpu",
+    "compute_type": "int8",
+    "beam_size": 1,
+    "threads": "auto"
+  },
+  "results": [
+    {
+      "model": "tiny",
+      "audio_seconds": 92.51,
+      "load_seconds": 1.24,
+      "transcribe_seconds": 5.76,
+      "real_time_factor": 0.062,
+      "ref_words": 226,
+      "hyp_words": 226,
+      "substitutions": 0,
+      "deletions": 0,
+      "insertions": 0,
+      "wer": 0.0
+    },
+    {
+      "model": "small",
+      "audio_seconds": 92.51,
+      "load_seconds": 3.56,
+      "transcribe_seconds": 35.87,
+      "real_time_factor": 0.388,
+      "ref_words": 226,
+      "hyp_words": 227,
+      "substitutions": 2,
+      "deletions": 0,
+      "insertions": 1,
+      "wer": 0.0133
+    }
+  ]
+}

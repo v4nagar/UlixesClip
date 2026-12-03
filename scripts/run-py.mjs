@@ -9,5 +9,6 @@ if (!existsSync(py)) {
   console.error(`Missing ${py}. Run: node scripts/setup-py.mjs`);
   process.exit(1);
 }
-const r = spawnSync(py, process.argv.slice(2), { stdio: "inherit" });
+// The worker stops by itself when this process disappears (Windows does not end child processes with their parent).
+const r = spawnSync(py, process.argv.slice(2), { stdio: "inherit", env: { ...process.env, ULIXES_PARENT_PID: String(process.pid) } });
 process.exit(r.status ?? 1);

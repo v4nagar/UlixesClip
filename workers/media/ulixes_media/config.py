@@ -42,6 +42,9 @@ class Config:
     @staticmethod
     def from_env() -> "Config":
         load_dotenv()
+        driver = os.environ.get("STORAGE_DRIVER", "local") or "local"
+        if driver != "local":
+            raise SystemExit(f"STORAGE_DRIVER={driver} is not implemented; only 'local' is supported (docs/DECISIONS.md D-040)")
         db = os.environ.get("DATABASE_URL")
         if not db:
             raise RuntimeError("DATABASE_URL is required")

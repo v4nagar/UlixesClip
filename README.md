@@ -6,7 +6,11 @@ that you can correct, trim, reorder, reframe and export — running entirely on 
 - Product/engineering spec: [docs/SPEC.md](docs/SPEC.md)
 - Progress, evidence and known limitations: [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md)
 - Deviations from the spec: [docs/DECISIONS.md](docs/DECISIONS.md)
-- Operating the local stack (stuck jobs, failed renders, cleanup, backups): [docs/RUNBOOK.md](docs/RUNBOOK.md)
+- Operating the stack (alarms, backups, upgrades, stuck jobs, failed renders, cleanup): [docs/RUNBOOK.md](docs/RUNBOOK.md)
+- What is supported, experimental or missing: [docs/supported-features.md](docs/supported-features.md)
+- Measured speed and accuracy on this hardware: [docs/BENCHMARK.md](docs/BENCHMARK.md)
+- Deploying (verified as processes; containers written but unbuilt): [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- HTTP API (generated): [docs/openapi.json](docs/openapi.json)
 - Original research and starter pack (reference only): [docs/reference/](docs/reference/)
 
 ## What works locally (Level A) and what is not connected
@@ -25,7 +29,8 @@ that you can correct, trim, reorder, reframe and export — running entirely on 
 | Vertical previews, burned-in captions, exports (MP4 + SRT + VTT) | Local, real (FFmpeg/libx264) |
 | Editor: word corrections, cut, trim, reorder, crop, undo/redo, conflict-safe saves | Local, real |
 | Retention, deletion, crash recovery, cleanup sweeper | Local, real |
-| Object storage | Local filesystem behind signed URLs. The S3 driver settings exist but S3/MinIO/R2 was **not tested** |
+| Object storage | Local filesystem behind signed URLs. **No S3 driver** (any other `STORAGE_DRIVER` is refused) |
+| Backups, alarms, metrics, deployment preflight | Local, real (online backup verified by a restore; `pnpm ops:alarms`; `pnpm preflight --production`) |
 | Email (verification, invites), SSO, other social networks | **Not implemented** |
 
 ## Layout
@@ -130,7 +135,7 @@ about as long as the clip plays.
 ### Optional: a rights-free speech video for trying it out (Windows)
 
 ```powershell
-powershell -File scripts/make-speech-fixture.ps1 -Name three-habits
+pnpm fixtures:speech
 ```
 
 This writes `.data/fixtures/three-habits.mp4` (≈2 min, synthesized voice over a test pattern) from
@@ -211,6 +216,38 @@ is in *Testing*, add your Google account as a test user. Put the client id/secre
 Then **Publishing → Connect a YouTube channel**, create a post from a finished export, approve it, and publish now or
 schedule it in any time zone. Use *Private* visibility while testing. Google may restrict uploads from unverified API
 projects; see Google's audit documentation before relying on public uploads.
+
+## Operations
+
+```powershell
+pnpm backup .dataackups	oday
+```
+
+```powershell
+pnpm backup:verify .dataackups	oday
+```
+
+```powershell
+pnpm ops:alarms
+```
+
+```powershell
+pnpm preflight --production
+```
+
+- `backup` / `backup:verify` / `restore`: online backup of the database and media with checksums; verify restores it into
+  a scratch database and compares (RUNBOOK "Back up and restore").
+- `ops:alarms`: every alarm with its RUNBOOK section; exit 2 critical, 1 warning. `/metrics` on the API for Prometheus.
+- `preflight`: configuration and dependency checks; `--production` applies production rules.
+- `db:status`, `db:migrate`, `db:convert-utf8 <database>`: migrations and the one-time UTF-8 conversion for databases
+  created before M8 (RUNBOOK "Database encoding"; `pnpm preflight` tells you if you need it).
+- `seed`: two isolated demo workspaces (owner, editor, viewer each, a Recipe and a Brand Kit) through the running API;
+  passwords go to the gitignored `.data/seed-accounts.txt`. `pnpm seed -- --media .data/fixtures/three-habits.mp4` also
+  starts a project.
+- `openapi`: regenerate `docs/openapi.json` after changing a route (`pnpm check` fails while it is stale).
+- `bench:asr`, `bench`: the measurements in docs/BENCHMARK.md (the second needs the running stack).
+- Production processes: `pnpm build && pnpm build:web`, then `pnpm start:api`, `start:web`, `start:worker`,
+  `start:integrations` (docs/DEPLOYMENT.md).
 
 ## Stopping and cleaning up
 

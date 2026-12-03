@@ -4,6 +4,8 @@
  * Production must use a managed/real PostgreSQL via DATABASE_URL.
  */
 import EmbeddedPostgres from "embedded-postgres";
+import postgres from "postgres";
+import { UTF8_DB } from "./migrate.js";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +18,16 @@ const password = process.env.DEV_PG_PASSWORD ?? "ulixes_dev_only";
 
 // Postgres output is kept quiet unless something fails; then it is printed with the error.
 const log: string[] = [];
-const pg = new EmbeddedPostgres({ databaseDir: dataDir, user, password, port, persistent: true, onLog: (m: unknown) => void log.push(String(m)) });
+// UTF-8 everywhere: on Windows initdb otherwise picks the ANSI code page (WIN1252), which cannot store Devanagari or emoji.
+const pg = new EmbeddedPostgres({
+  databaseDir: dataDir,
+  user,
+  password,
+  port,
+  persistent: true,
+  initdbFlags: ["--encoding=UTF8", "--locale=C", "--locale-provider=builtin", "--builtin-locale=C.UTF-8"],
+  onLog: (m: unknown) => void log.push(String(m)),
+});
 
 const fresh = !existsSync(join(dataDir, "PG_VERSION"));
 try {
@@ -33,10 +44,23 @@ try {
   if (fresh) console.error(`If you retry, delete the partial cluster first: ${dataDir}`);
   process.exit(1);
 }
-if (fresh) {
-  await pg.createDatabase("ulixes");
-  await pg.createDatabase("ulixes_test");
+const admin = postgres({ host: "127.0.0.1", port, user, password, database: "postgres", onnotice: () => {} });
+const wrong: string[] = [];
+for (const db of ["ulixes", "ulixes_test"]) {
+  const [row] = await admin<{ enc: string }[]>`SELECT pg_encoding_to_char(encoding) AS enc FROM pg_database WHERE datname = ${db}`;
+  if (!row) await admin.unsafe(`CREATE DATABASE ${db} ${UTF8_DB}`);
+  else if (row.enc !== "UTF8") wrong.push(`${db} (${row.enc})`);
 }
+await admin.end();
+if (wrong.length)
+  console.warn(
+    [
+      `WARNING: ${wrong.join(", ")} not UTF-8: Hindi text and emoji cannot be stored. Stop the API and workers, then run`,
+      "  pnpm db:convert-utf8 ulixes",
+      "  pnpm db:convert-utf8 ulixes_test",
+      '(docs/RUNBOOK.md, "Database encoding").',
+    ].join("\n"),
+  );
 console.log(`dev postgres ready: postgres://${user}:***@127.0.0.1:${port}/ulixes (data: ${dataDir})`);
 console.log("press Ctrl+C to stop");
 

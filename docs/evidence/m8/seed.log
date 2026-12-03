@@ -1,0 +1,5 @@
+Seed A: workspace e836b8af-b46a-4c53-9c6b-2c303b54af25, members owner/editor/viewer@a.seed.example.test, 1 recipe, 1 brand kit
+Seed B: workspace fa8af7a2-af19-4c9d-8968-8f5dced0b9cf, members owner/editor/viewer@b.seed.example.test, 1 recipe, 1 brand kit
+Passwords: D:\UlixesClip\.data\seed-accounts.txt
+owner@a.seed.example.test workspaces: Seed A recipes: Seed A shorts
+owner@b.seed.example.test workspaces: Seed B recipes: Seed B shorts

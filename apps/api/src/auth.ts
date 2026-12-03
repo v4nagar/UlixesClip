@@ -87,6 +87,12 @@ export function csrfGuard(cfg: Config) {
   };
 }
 
+/** What a guard demands, read by the route inventory (OpenAPI generation, isolation sweep). */
+export interface RouteAccess {
+  org: boolean;
+  minRole?: Role;
+}
+
 export async function requireUser(req: FastifyRequest): Promise<void> {
   if (!req.user) throw unauthenticated();
 }
@@ -97,7 +103,7 @@ export async function requireUser(req: FastifyRequest): Promise<void> {
  * treated exactly like a nonexistent one.
  */
 export function requireOrg(sql: Sql, minRole: Role = "viewer") {
-  return async (req: FastifyRequest): Promise<void> => {
+  const guard = async (req: FastifyRequest): Promise<void> => {
     if (!req.user) throw unauthenticated();
     const orgId = req.headers[ORG_HEADER];
     if (typeof orgId !== "string" || !/^[0-9a-f-]{36}$/i.test(orgId)) {
@@ -109,6 +115,8 @@ export function requireOrg(sql: Sql, minRole: Role = "viewer") {
     // Publishing: owners/admins always; editors only when separately granted (spec §11).
     req.membership = { orgId, role: m.role, canPublish: RANK[m.role] >= RANK.admin || (m.role === "editor" && m.can_publish) };
   };
+  return Object.assign(guard, { access: { org: true, minRole } as RouteAccess });
 }
 
 export const hasRole = (role: Role, min: Role) => RANK[role] >= RANK[min];
+(requireUser as unknown as { access: RouteAccess }).access = { org: false };

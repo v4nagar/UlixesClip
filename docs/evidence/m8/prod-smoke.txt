@@ -1,0 +1,16 @@
+# Production-build smoke (2026-12-03T09:23:27Z); NODE_ENV=production, random AUTH_SECRET and METRICS_TOKEN (not recorded)
+web  GET /                 -> 307
+web  GET /login            -> 200
+web  GET /api/v1/me (anon) -> 401
+web  GET /api/ready        -> 404  (ops endpoints not proxied)
+web  GET /api/metrics      -> 404
+web  GET /api/health       -> 404
+api  GET /health           -> 200
+api  GET /ready            -> 200
+api  GET /metrics no token -> 401
+api  GET /metrics bad token-> 401
+api  GET /metrics token    -> 200
+api  POST signup, no CSRF  -> 403
+api  POST signup, foreign Origin -> 403
+headers on /: X-Content-Type-Options: nosniff X-Frame-Options: DENY 
+set-cookie flags on signup: set-cookie: uc_session=<redacted>; Path=/; Expires=Thu, 17 Dec 2026 09:23:28 GMT; HttpOnly; Secure; SameSite=Lax

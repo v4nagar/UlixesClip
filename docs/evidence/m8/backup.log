@@ -1,0 +1,35 @@
+table analysis_runs: 20 rows
+table assets: 19 rows
+table audit_events: 52 rows
+table billing_accounts: 0 rows
+table brand_kits: 4 rows
+table clip_revisions: 75 rows
+table clips: 46 rows
+table credit_allocations: 11 rows
+table credit_entries: 42 rows
+table credit_grants: 31 rows
+table credit_reservations: 11 rows
+table exports: 15 rows
+table idempotency_keys: 60 rows
+table jobs: 117 rows
+table memberships: 37 rows
+table oauth_states: 0 rows
+table organizations: 31 rows
+table outbox_events: 633 rows
+table projects: 21 rows
+table publish_tasks: 0 rows
+table recipes: 4 rows
+table sessions: 35 rows
+table social_accounts: 0 rows
+table subscriptions: 0 rows
+table transcript_versions: 20 rows
+table upload_sessions: 18 rows
+table users: 31 rows
+table webhook_events: 0 rows
+table webhook_receipts: 0 rows
+objects: 143 files
+backup written to D:\UlixesClip\.data\backups\m8-final-20261203-1500: 29 tables, 1333 rows, 143 objects, schema 0008
+
+real	0m8.580s
+user	0m0.075s
+sys	0m0.153s

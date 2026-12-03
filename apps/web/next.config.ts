@@ -10,7 +10,12 @@ const config: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   async rewrites() {
-    return [{ source: "/api/:path*", destination: `${API_INTERNAL}/:path*` }];
+    // Only the browser-facing surface is proxied: the versioned API and signed media. Operational endpoints
+    // (/health, /ready, /metrics) stay on the internal address.
+    return [
+      { source: "/api/v1/:path*", destination: `${API_INTERNAL}/v1/:path*` },
+      { source: "/api/storage/:path*", destination: `${API_INTERNAL}/storage/:path*` },
+    ];
   },
   async headers() {
     return [

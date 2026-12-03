@@ -13,6 +13,9 @@ export interface Migration {
   checksum: string;
 }
 
+/** CREATE DATABASE options for a UTF-8 database regardless of the cluster's template encoding (PostgreSQL 17+). */
+export const UTF8_DB = "ENCODING 'UTF8' TEMPLATE template0 LOCALE 'C' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8'";
+
 const FILE_RE = /^(\d{4})_([a-z0-9_]+)\.sql$/;
 
 export function loadMigrations(dir = migrationsDir): Migration[] {
@@ -33,6 +36,12 @@ export function loadMigrations(dir = migrationsDir): Migration[] {
  */
 export async function migrate(sql: Sql, migrations = loadMigrations(), log = console.log): Promise<string[]> {
   const applied: string[] = [];
+  const [enc] = await sql<{ enc: string }[]>`SELECT pg_encoding_to_char(encoding) AS enc FROM pg_database WHERE datname = current_database()`;
+  if (enc?.enc !== "UTF8")
+    throw new Error(
+      `database encoding is ${enc?.enc}; UlixesClip needs UTF8 (Hindi transcripts, captions, names). ` +
+        "Create the database with ENCODING 'UTF8' TEMPLATE template0, or convert it: docs/RUNBOOK.md \"Database encoding\".",
+    );
   await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext('ulixes.migrations'))`;
     await tx`CREATE TABLE IF NOT EXISTS schema_migrations (

@@ -1,6 +1,6 @@
 # Build status
 
-Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last updated 2026-12-03.
+Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last updated 2026-12-03 (M8).
 
 ## Milestones
 
@@ -14,7 +14,7 @@ Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last upd
 | M5 Core reliability and local release | verified | Gate met: a fresh clone installed, migrated and passed `pnpm check` + `pnpm test:db` by following the README alone (one defect found and fixed: paths with spaces). The real-media browser journey passed steps 1–9 on the TTS fixture; human speech remains unverified. Crash, retry, cancel, delete, retention and tenant tests run against a real worker process and real Postgres. External integrations are labelled in the README (model curation, S3, email: not run). |
 | M6 Workspace product features | verified | Gate met: two workspaces operate independently (API test over presets, members, balances, exports); editing a Recipe or Brand Kit never changes existing projects, clips or exports (project snapshot + exact version reference; verified in API tests and live in the browser); concurrent accounting tests pass (10 parallel creates against 3 units → exactly 3). Recipes, Brand Kits (caption style), owner/admin/editor/viewer members, viewer-download policy, usage page and transactional credit reservations are live. Collections were not needed and were not built. |
 | M7 Commercial integrations | blocked_external | Implemented and tested against local fakes of the documented Stripe and Google/YouTube APIs: signed, idempotent, reorder-safe webhooks with reconciliation (PAY-01), entitlements enforced at project creation and in the worker's job claim, YouTube OAuth + PKCE with sealed tokens and revocation, approval → schedule (time zones, DST) → resumable upload → processing → published, lost-reply reconciliation and UNKNOWN_EXTERNAL_RESULT (PUB-01). **The gate needs real sandbox evidence, which needs credentials the owner has not provided yet** (itemised under External integrations). Nothing was simulated as a sandbox success. |
-| M8 | not_started | |
+| M8 Production readiness and measurement | blocked_external | All M8 work done with evidence (benchmarks, verified backup/restore, production-build run, preflight, alarms, runbooks, OpenAPI, seed, fixture manifest, 5 defects fixed incl. 1 critical). The gate (Level B readiness) waits on M7 sandbox evidence (credentials deferred by the owner), real-speech accuracy, and a first container build. |
 
 ## Environment
 Windows 10, i5-6300U 4 threads, 16 GB RAM, no GPU. Node 24.22.1, pnpm 10.34.3, Python 3.13.7,
@@ -120,6 +120,42 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 - Defect found and fixed: the editor's trim inputs used `step=0.1` while showing 2-decimal values, so browser validation blocked every trim.
 - Final reruns after the fixes: `pnpm check` and `pnpm test:db` pass with no skips (logs kept).
 
+### M8 evidence (2026-12-03) — [docs/evidence/m8](evidence/m8)
+
+Credential-dependent checks (Stripe test mode, YouTube, live model curation) were deferred by the owner until the
+whole project is complete; everything else below ran on this machine.
+
+| Spec item | Evidence | Result |
+|---|---|---|
+| Benchmark quality / cost / capacity on a declared corpus and hardware | [BENCHMARK.md](BENCHMARK.md); `bench-asr.json`, `bench-system*.json` | ASR `small` 1.3 % WER, 0.39× real time on synthetic speech; project READY in 0.67× source duration; one worker = 1.35 min of source per minute (3 distinct sources, 0 errors); export ≈ 0.8–1.1× clip length; API p95 ≤ 334 ms at 32 concurrent reads. Real-speech, Hindi, acceptance-rate and cloud cost: **not yet measured** (itemised in the report) |
+| Backups and restores | `pnpm backup` / `backup:verify` / `restore`; `backup.log`, `backup-verify.log`; `packages/db/test/integration/backup.test.ts` | Online backup 8.6 s, verified restore 10.2 s: 29/29 tables identical, 143/143 objects, 0 dangling references. Tests: Unicode round trip, tamper/missing-object/dangling-reference detection, refusal of corrupt backups, non-empty targets and unknown schemas |
+| Deployment configuration | `pnpm preflight --production` (`preflight-production.txt`), [DEPLOYMENT.md](DEPLOYMENT.md), `prod-build.log`, `prod-smoke.txt`, `prod-e2e-m4.log` | Production builds started with `pnpm start:*` under `NODE_ENV=production`: preflight 0 failed (1 expected warning: superuser role on the embedded database); ops endpoints 404 through the web proxy; `/metrics` 401 without or with a wrong token, 200 with it; CSRF and foreign Origin refused; session cookie HttpOnly + Secure + SameSite=Lax; full edit/export journey 20/20. **Container files are written but were never built (no Docker here)** |
+| Secrets | `scripts/secrets-scan.mjs` in `pnpm check`; preflight | 288 files, no credentials; a planted canary is caught; preflight never prints secret values (unit test) |
+| Alarms | `pnpm ops:alarms`, `GET /metrics`; `apps/api/test/{unit,integration}/ops.test.ts`; `alarms.txt` | 16 alarms, each tied to an existing RUNBOOK section (test-enforced); alarms fire on real database states and clear; currently none firing |
+| Migration recovery | `backup.test.ts` (migration block), RUNBOOK "Upgrades and migrations" | Non-UTF-8 database refused; a failing migration rolls back the whole batch; edited migrations refused; concurrent migrators apply once |
+| Operating runbooks | [RUNBOOK.md](RUNBOOK.md) | New: Back up and restore, Database encoding, Upgrades and migrations, Alarms |
+| Critical defects resolved | see below | 5 fixed, 0 known open critical defects |
+| Supported features and limits | [supported-features.md](supported-features.md) | working / experimental / disabled / unimplemented per feature |
+| §17 deliverables | [openapi.json](openapi.json) (69 operations, freshness test in `pnpm check`); `pnpm seed` (`seed.log`: two isolated workspaces verified); `fixtures/manifest.json` + `scripts/verify-fixtures.mjs`; `infra/docker` | done (containers untested) |
+| Full suites | `check.log`, `test-db.log` | `pnpm check`: 136 TS + 70 Python passed; `pnpm test:db`: 15 + 39 + 25 passed, 0 skipped |
+
+Defects found and fixed in M8:
+1. **Critical:** dev databases were WIN1252, so Hindi, emoji and most non-Latin captions could not be stored. Now UTF-8
+   everywhere, enforced by migrate/preflight/alarm; existing databases converted with `pnpm db:convert-utf8` (D-036).
+2. Container proxy trust: `trustProxy` was fixed to 127.0.0.1, so behind a container network every visitor would share
+   one sign-in throttle bucket. Now `TRUST_PROXY` (D-040).
+3. `STORAGE_DRIVER=s3` was documented as working but silently stored files locally; there is no S3 driver. API and
+   worker now refuse unsupported drivers; docs corrected.
+4. The web proxy forwarded every `/api/*` path, exposing `/ready` (queue internals) publicly. Narrowed to `/api/v1/*` and
+   `/api/storage/*`.
+5. Stopping the worker's launcher left orphaned Python processes on Windows. The worker now exits when its launcher is gone
+   (verified live: 2 processes before, 0 six seconds after).
+
+Gate: the M8 work is complete, but "Level B technical readiness" cannot be claimed yet. Level B requires M7 to be
+verified with real sandbox evidence (Stripe test mode, YouTube), which waits for credentials. Accuracy on real human
+speech (EN/HI) and container deployment are also unmeasured. Software tests establish none of customer demand,
+retention or business potential.
+
 ## Acceptance test map
 
 | ID | Status | Evidence |
@@ -168,7 +204,7 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 - Model-assisted curation (`CURATION_MODE=model`) is implemented and validated against a fake client but has not run against the live API.
 - Long sources: ASR runs on the whole selected interval in one pass (no chunked progress checkpoints); a 2 h source on `small` would take ~50 min on this CPU.
 - Deleting a project keeps its source video until the user deletes it ("Delete source video") or retention expires; one source can feed several projects.
-- Physical cleanup runs every 10 min in the worker (or `pnpm sweep`); orphaned files wait a 1 h grace period. Backups are cold copies of `.data` only.
+- Physical cleanup runs every 10 min in the worker (or `pnpm sweep`); orphaned files wait a 1 h grace period. Backups are online logical backups verified by a restore (M8); there is no point-in-time recovery.
 - A signed media URL is a bearer link until it expires (15 min); deletion revokes it, but anyone holding an unexpired link to a live object can fetch it.
 - The project page's clip list shows the suggestion's original source range and length, not the edited length (the editor shows the edited one).
 - On Windows the embedded dev Postgres cannot initialise under a path containing a space; `pnpm dev:db` explains this and the README says so.
@@ -187,20 +223,25 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 - YouTube: one channel per Google account connection; no thumbnail, tags, category, playlist or made-for-kids settings; videos
   are not deleted from YouTube when a local export or post is deleted.
 - Billing: one paid plan (Creator); no proration UI, coupons, taxes or invoices page (the Stripe portal covers changes and invoices).
-- Stopping `pnpm dev:api` from some Windows shells can leave the `tsx` child running; kill it if port 4000 stays busy.
+- Stopping `pnpm dev:api` from some Windows shells can leave the `tsx` child running; kill it if port 4000 stays busy. (The worker no longer
+  orphans: it exits when its launcher disappears, M8.)
 
 ## External integrations (honest labels)
 | Integration | Status |
 |---|---|
 | faster-whisper ASR (local) | real, verified on synthetic speech only |
 | Model-assisted curation (Claude API) | implemented, fake-client tests only; **never run live** (no API key) |
-| S3-compatible storage | settings exist; **not tested** — local filesystem driver used everywhere |
+| S3-compatible storage | **not implemented**; `STORAGE_DRIVER` other than `local` is refused (M8). The old `.env.example` claim that S3 worked was wrong |
 | Credits | local policy, real and tested (reservations in Postgres) |
 | Stripe billing (test mode) | implemented; tested against a local fake of the documented API only. **Blocked:** needs a Stripe test-mode secret key (`sk_test_…`), a recurring test Price id, and `stripe listen` (Stripe CLI login) for the webhook secret |
 | YouTube publishing | implemented; tested against a local fake only; **never posted to real YouTube. Blocked:** needs a Google Cloud OAuth *Web* client with YouTube Data API v3 enabled, redirect URI `http://localhost:3000/api/v1/social/youtube/callback`, the owner's Google account as a test user, and a YouTube channel on it; plus a generated `TOKEN_ENCRYPTION_KEY` |
 | Email (verification, invites), other social networks, URL import, SSO | **not implemented** |
 
 ## Next step
-Level A (local) is complete. Still wanted before relying on accuracy claims: licensed human-speech recordings (EN + HI) to close ASR-01
-and real talking-head footage for automatic framing. M6 (workspace features, local credits) is done. M7 is implemented and locally tested; closing its gate needs the
-Stripe test-mode and Google OAuth credentials listed above, followed by a recorded sandbox run in `docs/evidence/m7`.
+M8 work is complete. Remaining before Level B can be claimed, all needing the owner:
+1. M7 sandbox runs once credentials are in `.env`: Stripe test mode (`sk_test_…`, a recurring test Price, `stripe listen`) and
+   YouTube (Google OAuth Web client, test user, channel, `TOKEN_ENCRYPTION_KEY`); record them in `docs/evidence/m7`.
+2. Optional live model curation with `ANTHROPIC_API_KEY` (`CURATION_MODE=model`), measured against the baseline.
+3. Licensed human-speech recordings (English, Hindi/Hinglish) with reference transcripts, to close ASR-01 and replace
+   the synthetic-speech numbers in BENCHMARK.md; real talking-head footage for automatic framing.
+4. A first build of `infra/docker` on a machine with Docker (checklist in DEPLOYMENT.md).

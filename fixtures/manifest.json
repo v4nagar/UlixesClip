@@ -1,0 +1,97 @@
+{
+  "about": "Real-media fixture manifest (spec §17). Every file used as test or benchmark input, with provenance and SHA-256. 'committed' files are in git and must match exactly (node scripts/verify-fixtures.mjs). 'generated' files are rebuilt locally from committed inputs; their bytes depend on the machine's speech voice and encoder build, so the hash records what was measured here, and a mismatch is reported, not failed. 'downloaded' files are fetched by a command and must match when present. No fixture contains private media, personal data or credentials.",
+  "files": [
+    {
+      "path": "fixtures/speech/three-habits.txt",
+      "kind": "committed",
+      "purpose": "Script for the synthetic speech fixture and the exact reference transcript for word error rate",
+      "provenance": "Original text written for this project",
+      "license": "Project-owned",
+      "sha256": "2aa198afc111c803174ea5e83ddbce1002ab6e4c56361992717d41d14caa2b30"
+    },
+    {
+      "path": "fixtures/images/portrait-nasa-pd.jpg",
+      "kind": "committed",
+      "purpose": "Face for the automatic-framing test (composited onto synthetic shots)",
+      "provenance": "NASA portrait of Neil Armstrong (1969) via Wikimedia Commons (Neil_Armstrong_pose.jpg), downscaled to 480x600",
+      "license": "Public domain (work of NASA, a US federal agency)",
+      "sha256": "52463f21017a15d6723e613723a2c0e2fb02ca657068aa62fd515e9b9c48a679"
+    },
+    {
+      "path": "assets/fonts/NotoSans-Bold.ttf",
+      "kind": "committed",
+      "purpose": "Caption font (Latin); render and measurement",
+      "provenance": "https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSans/hinted/ttf/NotoSans-Bold.ttf",
+      "license": "SIL Open Font License 1.1",
+      "sha256": "1df075a380fc7cb898acf64c1f7b3b4dd780de3caa860178bf929de35817a913"
+    },
+    {
+      "path": "assets/fonts/NotoSansDevanagari-Bold.ttf",
+      "kind": "committed",
+      "purpose": "Caption font (Devanagari); render and measurement",
+      "provenance": "https://github.com/notofonts/notofonts.github.io/raw/main/fonts/NotoSansDevanagari/hinted/ttf/NotoSansDevanagari-Bold.ttf",
+      "license": "SIL Open Font License 1.1",
+      "sha256": "6a09c8d797cfc803d32cdc731e809424d74cbaff59f503de34ade421a08e5bc2"
+    },
+    {
+      "path": "assets/models/face_detection_yunet_2023mar.onnx",
+      "kind": "committed",
+      "purpose": "Face detection for automatic framing",
+      "provenance": "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+      "license": "MIT",
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+    },
+    {
+      "path": ".data/fixtures/three-habits.mp4",
+      "kind": "generated",
+      "command": "pnpm fixtures:speech",
+      "purpose": "Benchmark and end-to-end source: 93 s, 1280x720 30 fps FFmpeg test pattern with synthetic English speech",
+      "provenance": "fixtures/speech/three-habits.txt spoken by the Windows System.Speech default voice; video is FFmpeg testsrc2",
+      "license": "Project-owned (generated)",
+      "sha256": "2346bea468391f73201e4a4fc07485e20568f6b74e9d2772daf8010bafbe3b75",
+      "bytes": 32157833
+    },
+    {
+      "path": ".data/fixtures/three-habits.wav",
+      "kind": "generated",
+      "command": "pnpm fixtures:speech",
+      "purpose": "Speech track of three-habits.mp4 as synthesised",
+      "provenance": "Windows System.Speech default voice",
+      "license": "Project-owned (generated)",
+      "sha256": "4acf34162b95cb3fbbddc50db4ae4964b0b86706671a0247f4809ee8de45289b",
+      "bytes": 4079788
+    },
+    {
+      "path": ".data/fixtures/sample-45s.mp4",
+      "kind": "generated",
+      "command": "ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30000/1001:duration=45 -f lavfi -i sine=frequency=440:duration=45 -c:v libx264 -pix_fmt yuv420p -c:a aac .data/fixtures/sample-45s.mp4",
+      "command_note": "Equivalent command; the original invocation was not recorded, so a rebuilt file will not match this hash.",
+      "purpose": "Upload, validation, proxy and range-request journey (M1, M6); no speech",
+      "provenance": "FFmpeg test sources",
+      "license": "Project-owned (generated)",
+      "sha256": "4794ff63ce1675cc38485158a938f472d5d853399c233ace1cd91013388c1bdf",
+      "bytes": 15482718
+    },
+    {
+      "path": ".data/models/faster-whisper-tiny/model.bin",
+      "kind": "downloaded",
+      "command": "pnpm models:download tiny",
+      "purpose": "Speech recognition (fast, lower accuracy)",
+      "provenance": "https://huggingface.co/Systran/faster-whisper-tiny",
+      "license": "MIT",
+      "sha256": "dcb76c6586fc06cbdac6dd21f14cfd129cc4cdd9dce19bf4ffa62e59cbe6e6d1"
+    },
+    {
+      "path": ".data/models/faster-whisper-small/model.bin",
+      "kind": "downloaded",
+      "command": "pnpm models:download small",
+      "purpose": "Speech recognition (default model)",
+      "provenance": "https://huggingface.co/Systran/faster-whisper-small",
+      "license": "MIT",
+      "sha256": "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"
+    }
+  ],
+  "not_included": [
+    "Real (non-synthetic) speech in English, Hindi or Hinglish with rights to redistribute: none yet. Quality numbers for real speakers are therefore not measured (docs/BENCHMARK.md)."
+  ]
+}

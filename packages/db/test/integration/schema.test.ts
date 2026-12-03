@@ -41,6 +41,14 @@ describe("schema invariants on real PostgreSQL", () => {
     expect(await migrate(sql, undefined, () => {})).toEqual([]);
   });
 
+  it("stores and returns Devanagari, Hinglish and emoji unchanged (UTF-8 database)", async () => {
+    const text = "नमस्ते दुनिया · kya scene hai 🎬 — Zoë";
+    const [o] = await sql`INSERT INTO organizations (name) VALUES (${text}) RETURNING name`;
+    expect(o!.name).toBe(text);
+    const [{ enc }] = (await sql`SELECT pg_encoding_to_char(encoding) AS enc FROM pg_database WHERE datname = current_database()`) as unknown as [{ enc: string }];
+    expect(enc).toBe("UTF8");
+  });
+
   it("AUTH-01 (db layer): a project cannot reference another tenant's asset", async () => {
     const a = await seedOrg("A");
     const b = await seedOrg("B");

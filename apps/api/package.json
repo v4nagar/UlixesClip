@@ -12,6 +12,8 @@
     "test:db": "node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration --no-file-parallelism",
     "dev:integrations": "tsx watch --env-file-if-exists=../../.env src/integrations/worker.ts",
     "integrations": "node --env-file-if-exists=../../.env dist/integrations/worker.js",
+    "ops": "tsx --env-file-if-exists=../../.env src/ops/cli.ts",
+    "openapi": "tsx src/openapi-cli.ts",
     "billing:reconcile": "tsx --env-file-if-exists=../../.env src/integrations/worker.ts --reconcile-only"
   },
   "dependencies": {

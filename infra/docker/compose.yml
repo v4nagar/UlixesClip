@@ -1,0 +1,56 @@
+# UNTESTED: written in M8 on a machine without Docker. See docs/DEPLOYMENT.md before relying on it.
+# Single-host deployment: PostgreSQL 17 (UTF-8), API, web, media worker, integrations worker, one shared storage volume
+# (the local storage driver is the only tested one, so API and worker must see the same directory).
+#   cp .env.example infra/docker/.env   # then fill it in: AUTH_SECRET, APP_ORIGIN (https), METRICS_TOKEN, POSTGRES_PASSWORD
+#   docker compose -f infra/docker/compose.yml up -d --build
+# Put a TLS-terminating reverse proxy in front of `web` (port 3000). Do not expose `api` (4000) or `db` publicly.
+name: ulixes
+x-env: &env
+  env_file: .env
+  environment:
+    DATABASE_URL: postgres://ulixes:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/ulixes
+    STORAGE_LOCAL_DIR: /data/objects
+    BACKUP_DIR: /data/backups
+    # The web container reaches the API over the compose network; believe its X-Forwarded-For only.
+    TRUST_PROXY: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+    NODE_ENV: production
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ulixes
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ulixes
+      # The application refuses a non-UTF-8 database (RUNBOOK, "Database encoding").
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "ulixes"], interval: 10s, timeout: 5s, retries: 10 }
+    restart: unless-stopped
+  api:
+    build: { context: ../.., dockerfile: infra/docker/node.Dockerfile, target: api }
+    <<: *env
+    depends_on: { db: { condition: service_healthy } }
+    volumes: [data:/data]
+    restart: unless-stopped
+  integrations:
+    build: { context: ../.., dockerfile: infra/docker/node.Dockerfile, target: api }
+    <<: *env
+    command: ["node", "apps/api/dist/integrations/worker.js"]
+    depends_on: [api]
+    restart: unless-stopped
+  worker:
+    build: { context: ../.., dockerfile: infra/docker/worker.Dockerfile }
+    <<: *env
+    depends_on: [api]
+    volumes: [data:/data, models:/models]
+    restart: unless-stopped
+  web:
+    build: { context: ../.., dockerfile: infra/docker/node.Dockerfile, target: web, args: { API_INTERNAL_URL: "http://api:4000" } }
+    environment: { NODE_ENV: production }
+    depends_on: [api]
+    ports: ["127.0.0.1:3000:3000"]
+    restart: unless-stopped
+volumes:
+  pg: {}
+  data: {}
+  models: {}

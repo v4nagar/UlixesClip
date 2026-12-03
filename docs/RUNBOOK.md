@@ -1,6 +1,6 @@
-# UlixesClip local runbook
+# UlixesClip runbook
 
-How to inspect and recover the local stack (Level A: one machine, embedded Postgres, local object storage).
+How to inspect and recover the stack (one machine, PostgreSQL, local object storage; see docs/DEPLOYMENT.md).
 All commands run from the repository root with `pnpm dev:db` running. `pnpm db:sql "<query>"` runs one SQL statement
 against `DATABASE_URL` and prints the rows; it is an operator tool with full database access, so use it with care.
 
@@ -156,21 +156,95 @@ pnpm db:sql "SELECT j.state, j.attempt, j.stage, j.run_after, j.error->>'code' A
 Losing or changing `TOKEN_ENCRYPTION_KEY` makes every stored token unreadable: the accounts move to needs-reconnect on their next
 use. Revoke old grants at https://myaccount.google.com/permissions if the key leaked.
 
-## Back up and restore (local)
+## Back up and restore
 
-The whole local state is the `.data` directory: `postgres/` (database cluster) and `objects/` (media). Both must come from
-the same moment.
+`pnpm backup` takes an online, consistent backup while everything keeps running: every table as JSON lines from one
+read-only snapshot, the media objects, and a `manifest.json` with the applied migrations and a SHA-256 for every file.
 
-1. Stop `dev:web`, `dev:worker`, `dev:api` and `dev:db` (Ctrl+C in each).
-2. Copy the directory:
-   ```powershell
-   Copy-Item -Recurse .data "D:\backups\ulixes-$(Get-Date -Format yyyyMMdd-HHmm)"
-   ```
-3. To restore, stop everything, replace `.data` with the copy, and start the stack again. `pnpm db:migrate` then applies
-   any newer migrations.
+```powershell
+pnpm backup .data\backups\2026-12-03          # BACKUP_DIR (.data/backups) is where the alarm looks for verified backups
+pnpm backup:verify .data\backups\2026-12-03   # restores into a scratch database, compares, drops it
+```
 
-This is a cold backup only. Copying `.data` while Postgres is running can produce a corrupt cluster. Online backups
-(`pg_dump`, object-store versioning) belong to a hosted deployment and are not provided here.
+`backup:verify` checks every file's checksum, restores into a new `ulixes_restore_check_*` database, compares row counts
+and a content hash per table, checks every object, and lists READY assets or exports whose file is missing. It writes
+`verified.json` next to the manifest; the `backup_stale` alarm reads it. A backup that was never verified does not count.
+Copy verified backups off the machine: a backup on the same disk does not survive losing the disk.
+
+Measured on the dev database (29 tables, 748 rows, 77 objects, 406 MB): backup 6 s, verify 7 s.
+
+To restore (it replaces nothing: the target must be empty):
+
+1. Stop the API and workers.
+2. Create an empty UTF-8 database (`pnpm dev:db` creates one if missing; elsewhere
+   `CREATE DATABASE ... ENCODING 'UTF8' TEMPLATE template0`) and an empty storage directory, and point `DATABASE_URL`
+   and `STORAGE_LOCAL_DIR` at them.
+3. `pnpm restore <backup dir>`. It refuses a damaged backup, a non-empty database or storage directory, and a backup
+   made by migrations this code does not know.
+4. Start the API and workers; run `pnpm ops:alarms`.
+
+`--no-objects` backs up or restores the database only (for example when objects are copied separately). Objects written
+while a backup runs may be missing from it; files under `.work-*` and `*.tmp` are skipped on purpose.
+
+A cold copy of `.data` with everything stopped is still a valid fallback. Never copy `.data/postgres` while Postgres runs.
+
+## Database encoding
+
+The database must be UTF-8 (captions and transcripts carry Hindi, emoji and other non-Latin text). The API refuses to
+migrate a database with another encoding, `pnpm preflight` fails on it, and the `database_not_utf8` alarm fires.
+
+Databases created before M8 by `pnpm dev:db` were WIN1252 on Windows. Convert one in place:
+
+```powershell
+pnpm db:convert-utf8 ulixes
+```
+
+Stop the API and workers first (it refuses while other sessions are connected). It backs up the database, restores it
+into a new UTF-8 database, verifies it, then swaps the names. The old database is kept as `ulixes_<encoding>_<timestamp>`
+until you drop it. Do the same for `ulixes_test`.
+
+## Upgrades and migrations
+
+Migrations live in `infra/migrations` and apply in order, each in its own transaction, under an advisory lock (two API
+processes starting together apply them once). The API applies pending ones at start unless `MIGRATE_ON_START=false`.
+
+1. `pnpm backup <dir>` and `pnpm backup:verify <dir>`.
+2. Deploy the new code; `pnpm db:status` lists pending migrations.
+3. `pnpm db:migrate` (or start the API). A failing migration rolls back completely and names itself; nothing after it
+   runs, and the API does not start.
+4. `pnpm ops:alarms`: `migrations_pending` and `migrations_drift` must be clear.
+
+`migrations_drift` means an applied migration file was edited after it ran. Never edit an applied migration: restore the
+file from version control and write a new migration. If the data itself is wrong after an upgrade, restore the verified
+backup into an empty database rather than repairing by hand.
+
+## Alarms
+
+`pnpm ops:alarms` evaluates every alarm against the database, disk and backups and prints one line each. Exit code 2
+means a critical alarm, 1 a warning, 0 none. Schedule it every 5 minutes (Task Scheduler, cron or a monitoring agent)
+and notify a person on a non-zero exit: nothing pages anyone by itself. `pnpm ops:alarms --json` prints the snapshot.
+
+`GET /metrics` on the API's internal address exposes the same values for Prometheus (`ulixes_*` gauges and
+`ulixes_alarm_firing{alarm,severity}`). It is open locally; in production it needs `Authorization: Bearer <METRICS_TOKEN>`
+and answers 404 when no token is configured. The web app does not proxy it.
+
+| Alarm | Severity | Fires when | Section |
+|---|---|---|---|
+| database_down | critical | the database cannot be queried | Health |
+| database_not_utf8 | critical | database encoding is not UTF8 | Database encoding |
+| migrations_pending, migrations_drift | critical | schema out of step with the code | Upgrades and migrations |
+| worker_down | critical | jobs are waiting and no worker heartbeat for 5 min | The worker is saturated |
+| queue_backlog / queue_backlog_critical | warning / critical | the oldest runnable job has waited 15 min / 1 h | The worker is saturated |
+| jobs_failing | warning | more than 5 jobs failed in the last hour | A render failed |
+| jobs_stuck | warning | a RUNNING job has not heartbeated for 10 min | A project or export looks stuck |
+| billing_webhooks_stuck | critical | a Stripe event has been unprocessed for 15 min | Billing looks wrong (plan or units) |
+| publish_unknown_result, publish_needs_reauth | warning | a YouTube post needs a person | A YouTube post needs attention |
+| credit_reservations_orphaned | warning | units still held 15 min after their project finished | Processing units (credits) |
+| storage_low / storage_low_critical | warning / critical | under 15 % / 5 % of the storage volume free | Deleting data and retention |
+| backup_stale | warning (critical in production) | no verified backup in the last 26 h | Back up and restore |
+
+`pnpm preflight [--production]` is the companion check for configuration; run it before every deployment
+(docs/DEPLOYMENT.md).
 
 ## Testing failure handling yourself
 

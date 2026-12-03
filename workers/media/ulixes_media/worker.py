@@ -5,6 +5,7 @@ import argparse
 import logging
 import os
 import signal
+import sys
 import time
 import traceback
 
@@ -73,7 +74,13 @@ def main() -> None:
     conn = connect(cfg.database_url)
     log.info("worker %s handling %s (storage %s)", WORKER_ID, types, cfg.storage_dir)
     last_sweep = 0.0
+    parent = int(os.environ.get("ULIXES_PARENT_PID", "0") or 0)
     while not stopping:
+        if parent and not _alive(parent):
+            # The launcher (scripts/run-py.mjs) was killed without passing a signal on, which Windows does not do for
+            # child processes. Stop instead of running on as an orphan; a job cut short is recovered by its heartbeat.
+            log.warning("launcher process %s is gone; stopping", parent)
+            break
         recover(cfg, conn, types)
         if args.sweep_every and time.monotonic() - last_sweep >= args.sweep_every:
             last_sweep = time.monotonic()
@@ -87,6 +94,27 @@ def main() -> None:
                 break
             time.sleep(args.poll)
     conn.close()
+
+
+def _alive(pid: int) -> bool:
+    if sys.platform == "win32":
+        import ctypes
+
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not h:
+            return False
+        try:
+            return k.WaitForSingleObject(h, 0) == 0x102  # WAIT_TIMEOUT: still running
+        finally:
+            k.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
 
 
 if __name__ == "__main__":

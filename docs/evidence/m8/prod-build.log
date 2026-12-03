@@ -1,0 +1,54 @@
+
+> ulixesclip@ build D:\UlixesClip
+> pnpm -r --filter !@ulixes/web build
+
+Scope: 4 of 6 workspace projects
+packages/db build$ tsc -p tsconfig.json
+packages/contracts build$ tsc -p tsconfig.json
+packages/contracts build: Done
+packages/db build: Done
+packages/timeline build$ tsc -p tsconfig.json
+packages/timeline build: Done
+apps/api build$ tsc -p tsconfig.json
+apps/api build: Done
+
+> ulixesclip@ build:web D:\UlixesClip
+> pnpm --filter @ulixes/web build
+
+
+> @ulixes/web@0.1.0 build D:\UlixesClip\apps\web
+> next build
+
+▲ Next.js 16.5.0 (Turbopack)
+✓ Running next.config.ts took 327ms
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 3.2s
+  Running TypeScript ...
+  Finished TypeScript in 5.9s ...
+  Collecting page data using 3 workers ...
+  Generating static pages using 3 workers (0/11) ...
+  Generating static pages using 3 workers (2/11) 
+  Generating static pages using 3 workers (5/11) 
+  Generating static pages using 3 workers (8/11) 
+✓ Generating static pages using 3 workers (11/11) in 516ms
+  Finalizing page optimization ...
+
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+├ ○ /app/brand-kits
+├ ƒ /app/clips/[id]
+├ ○ /app/create
+├ ○ /app/exports
+├ ○ /app/projects
+├ ƒ /app/projects/[id]
+├ ○ /app/publishing
+├ ○ /app/recipes
+├ ○ /app/settings
+└ ○ /login
+
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+

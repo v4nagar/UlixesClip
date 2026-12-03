@@ -1,0 +1,150 @@
+{
+  "measured_at": "2026-12-03T08:33:32.927Z",
+  "source": {
+    "file": "three-habits.mp4",
+    "bytes": 32157833,
+    "duration_s": 93.2,
+    "width": 1280,
+    "height": 720
+  },
+  "hardware": {
+    "cpu": "Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz",
+    "logical_cpus": 4,
+    "memory_gb": 16,
+    "os": "Windows_NT 10.0.19045",
+    "gpu": null
+  },
+  "stack": "single machine: web, API, one media worker, embedded PostgreSQL 17, local storage",
+  "upload_s": 0.9,
+  "validation_s": 16.6,
+  "projects_submitted_together": 3,
+  "analysis": [
+    {
+      "state": "READY",
+      "seconds": 86.7,
+      "x_source_duration": 0.93
+    },
+    {
+      "state": "READY",
+      "seconds": 129.7,
+      "x_source_duration": 1.39
+    },
+    {
+      "state": "READY",
+      "seconds": 107.4,
+      "x_source_duration": 1.15
+    }
+  ],
+  "jobs_enqueue_to_finish": [
+    {
+      "type": "asset.probe",
+      "n": 1,
+      "avg_s": 16.2,
+      "max_s": 16.2,
+      "attempts": 1
+    },
+    {
+      "type": "project.analyze",
+      "n": 3,
+      "avg_s": 58.5,
+      "max_s": 66.4,
+      "attempts": 3
+    },
+    {
+      "type": "clip.preview",
+      "n": 9,
+      "avg_s": 42.2,
+      "max_s": 62.2,
+      "attempts": 9
+    }
+  ],
+  "export": {
+    "state": "READY",
+    "seconds": 38,
+    "clip_seconds": 38.99,
+    "x_clip_duration": 0.97
+  },
+  "api_latency": [
+    {
+      "path": "/v1/me",
+      "requests": 200,
+      "concurrency": 1,
+      "errors": 0,
+      "p50_ms": 5,
+      "p95_ms": 10,
+      "max_ms": 46
+    },
+    {
+      "path": "/v1/projects/:id",
+      "requests": 200,
+      "concurrency": 1,
+      "errors": 0,
+      "p50_ms": 6,
+      "p95_ms": 13,
+      "max_ms": 30
+    },
+    {
+      "path": "/v1/clips/:id",
+      "requests": 200,
+      "concurrency": 1,
+      "errors": 0,
+      "p50_ms": 7,
+      "p95_ms": 15,
+      "max_ms": 26
+    },
+    {
+      "path": "/v1/me",
+      "requests": 200,
+      "concurrency": 8,
+      "errors": 0,
+      "p50_ms": 23,
+      "p95_ms": 48,
+      "max_ms": 55
+    },
+    {
+      "path": "/v1/projects/:id",
+      "requests": 200,
+      "concurrency": 8,
+      "errors": 0,
+      "p50_ms": 38,
+      "p95_ms": 71,
+      "max_ms": 81
+    },
+    {
+      "path": "/v1/clips/:id",
+      "requests": 200,
+      "concurrency": 8,
+      "errors": 0,
+      "p50_ms": 44,
+      "p95_ms": 94,
+      "max_ms": 107
+    },
+    {
+      "path": "/v1/me",
+      "requests": 200,
+      "concurrency": 32,
+      "errors": 0,
+      "p50_ms": 95,
+      "p95_ms": 142,
+      "max_ms": 156
+    },
+    {
+      "path": "/v1/projects/:id",
+      "requests": 200,
+      "concurrency": 32,
+      "errors": 0,
+      "p50_ms": 153,
+      "p95_ms": 269,
+      "max_ms": 272
+    },
+    {
+      "path": "/v1/clips/:id",
+      "requests": 200,
+      "concurrency": 32,
+      "errors": 0,
+      "p50_ms": 173,
+      "p95_ms": 232,
+      "max_ms": 235
+    }
+  ]
+}

@@ -19,7 +19,12 @@
     "test": "vitest run test/unit",
     "test:db": "node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration",
     "sql": "tsx --env-file-if-exists=../../.env src/cli.ts sql",
-    "grant": "tsx --env-file-if-exists=../../.env src/cli.ts grant"
+    "grant": "tsx --env-file-if-exists=../../.env src/cli.ts grant",
+    "status": "tsx --env-file-if-exists=../../.env src/cli.ts status",
+    "backup": "tsx --env-file-if-exists=../../.env src/cli.ts backup",
+    "restore": "tsx --env-file-if-exists=../../.env src/cli.ts restore",
+    "verify-backup": "tsx --env-file-if-exists=../../.env src/cli.ts verify-backup",
+    "convert-utf8": "tsx --env-file-if-exists=../../.env src/cli.ts convert-utf8"
   },
   "dependencies": {
     "postgres": "^3.4.7"

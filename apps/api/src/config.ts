@@ -10,6 +10,12 @@ export interface Config {
   appOrigin: string;
   /** Base URL the browser uses to reach this API (through the web app's /api proxy by default). */
   publicApiBase: string;
+  /** Bearer token for GET /metrics; required in production (no token = endpoint disabled there). */
+  metricsToken: string | null;
+  /** Where `pnpm backup` writes and where the backup alarm looks for verified backups. */
+  backupDir: string;
+  /** Proxies whose X-Forwarded-For is believed (Fastify trustProxy): addresses, CIDRs, comma-separated. */
+  trustProxy: string[];
   databaseUrl: string;
   authSecret: string;
   storageDir: string;
@@ -88,6 +94,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
+  // Only the local driver exists; anything else would silently store files on local disk (D-040).
+  if ((env.STORAGE_DRIVER ?? "local") !== "local") throw new Error(`STORAGE_DRIVER=${env.STORAGE_DRIVER} is not implemented; only "local" is supported`);
   const storageDir = env.STORAGE_LOCAL_DIR ?? ".data/objects";
   const GiB = 1024 ** 3;
   const live = (env.STRIPE_SECRET_KEY ?? "").startsWith("sk_live_") || (env.STRIPE_SECRET_KEY ?? "").startsWith("rk_live_");
@@ -108,6 +116,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     host: env.API_HOST ?? "127.0.0.1",
     appOrigin,
     publicApiBase: env.PUBLIC_API_BASE ?? `${appOrigin}/api`,
+    metricsToken: env.METRICS_TOKEN || null,
+    backupDir: ((d) => (isAbsolute(d) ? d : resolve(repoRoot, d)))(env.BACKUP_DIR ?? ".data/backups"),
+    trustProxy: (env.TRUST_PROXY ?? "127.0.0.1").split(",").map((x) => x.trim()).filter(Boolean),
     databaseUrl,
     authSecret: authSecret || "change-me-dev-only",
     storageDir: isAbsolute(storageDir) ? storageDir : resolve(repoRoot, storageDir),

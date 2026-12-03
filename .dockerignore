@@ -1,0 +1,14 @@
+.git
+.data
+.env
+.env.*
+!.env.example
+**/node_modules
+**/dist
+**/.next
+**/.venv
+**/__pycache__
+**/*.egg-info
+docs/evidence
+*.mp4
+*.wav

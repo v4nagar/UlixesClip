@@ -251,3 +251,48 @@ bumped only when the plan actually changes. Project creation rejects an interval
 (403 `entitlement.source_too_long`); the media worker's job claim reads `analyze_concurrency` from the workspace (falling back
 to `ANALYZE_CONCURRENCY_PER_ORG`). Free: 30 min per project, 2 analyses at once, starter units only. Creator: 120 min, 4 at once,
 300 units per paid period.
+
+## D-036 — Databases are UTF-8, enforced (2026-12-03)
+**Context.** M8 found that `pnpm dev:db` had created `ulixes` and `ulixes_test` as WIN1252 on Windows (initdb takes the
+system locale). Devanagari, emoji and most non-Latin captions could not be stored; every earlier test used Latin text.
+**Decision.** initdb runs with `--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8`; databases are created
+with `UTF8_DB` options; `migrate()` refuses a non-UTF-8 database; preflight and the `database_not_utf8` alarm report it;
+`pnpm db:convert-utf8` converts an existing database through a verified backup and rename (old one kept).
+**Consequences.** Byte-order (`C`) collation everywhere: sorting is by code point, not language rules. Tests cover a
+Devanagari/Hinglish/emoji round trip and the LATIN1 refusal.
+
+## D-037 — Logical backups with verification, not pg_dump (2026-12-03)
+**Context.** The embedded PostgreSQL ships no `pg_dump`/`psql`, and a backup is only worth something once a restore of it
+has been checked.
+**Decision.** `pnpm backup` writes each table as JSON lines from one `REPEATABLE READ READ ONLY` snapshot, copies the
+objects, and records migrations and per-file SHA-256 in a manifest. Restore requires an empty target, loads in one
+transaction with triggers off, resets sequences. `backup:verify` restores into a scratch database and compares per-table
+content hashes (order and collation independent) and objects, writing `verified.json` for the `backup_stale` alarm.
+**Consequences.** Works against any PostgreSQL 17 without client tools; slower than `pg_dump` for very large databases
+(measured: 748 rows + 406 MB of objects in 6 s). Not point-in-time: a hosted deployment should add WAL archiving.
+Objects written during a backup may be missing from it.
+
+## D-038 — Operations surface: alarms, metrics, preflight (2026-12-03)
+**Decision.** One snapshot of database, queue, worker heartbeat, webhooks, publishing, credits, disk and backup state is
+evaluated against fixed thresholds by `pnpm ops:alarms` (exit code for schedulers) and exposed as Prometheus text at
+`GET /metrics` (open in development; production requires `METRICS_TOKEN` and answers 404 without one). Every alarm names
+a RUNBOOK section (a test enforces that the section exists). `pnpm preflight --production` checks configuration before a
+deployment and never prints secret values. The web app proxies only `/api/v1/*` and `/api/storage/*`; `/health`, `/ready`
+and `/metrics` are reachable only on the API's internal address.
+**Consequences.** No built-in notification: an external scheduler or Prometheus must page a person.
+
+## D-039 — Generated OpenAPI from the route table (2026-12-03)
+**Decision.** `pnpm openapi` builds the app without a database, reads every route's JSON Schema and guard (requireUser /
+requireOrg with its minimum role) and writes `docs/openapi.json`. `pnpm check` fails when the file is stale.
+**Consequences.** Request shapes are exact (they are the validation schemas). Response bodies are not schema-validated by
+the server, so the document gives status codes and the shared error envelope, not response schemas.
+
+## D-040 — Deployment: verified as processes, containers written but unbuilt; D-002 revisited (2026-12-03)
+**Decision.** The supported deployment for now is one machine running the production builds (`pnpm start:api`,
+`start:web`, `start:worker`, `start:integrations`) against PostgreSQL 17 and a local storage directory. Container
+definitions (`infra/docker`) are provided but marked UNTESTED: this machine has no Docker. `TRUST_PROXY` makes the
+proxy trust configurable for container networks. An unsupported `STORAGE_DRIVER` is now refused instead of silently
+falling back to local storage.
+**D-002 revisited.** The Postgres job queue stays: it met JOB-01 and the M8 capacity runs; Temporal would add an operated
+service without fixing a measured problem. Local storage stays until a hosted deployment needs more than one machine;
+that is the first change Level B hosting requires (an S3 driver behind the existing interface).
