@@ -6,6 +6,7 @@ import { constants } from "node:fs";
 import type { Sql } from "postgres";
 import { csrfGuard, sessionResolver, type RouteAccess } from "./auth.js";
 import type { RouteInfo } from "./openapi.js";
+import { apiKeyResolver, registerKeyRequestLog } from "./apikeys.js";
 import type { Config } from "./config.js";
 import { registerErrorHandler } from "./errors.js";
 import { authRoutes } from "./routes/auth.js";
@@ -17,6 +18,7 @@ import { publishingRoutes } from "./routes/publishing.js";
 import { projectRoutes } from "./routes/projects.js";
 import { storageRoutes } from "./routes/storage.js";
 import { uploadRoutes } from "./routes/uploads.js";
+import { apiKeyRoutes } from "./routes/apikeys.js";
 import { DEFAULT_THRESHOLDS, evaluate, prometheus, snapshot } from "./ops/alarms.js";
 import { LocalStorage } from "./storage.js";
 
@@ -54,6 +56,9 @@ export async function buildApp(cfg: Config, sql: Sql, opts: { logger?: boolean }
   });
   // CSRF runs before body parsing/validation so forged requests learn nothing about payload rules.
   app.addHook("onRequest", csrfGuard(cfg));
+  // API keys authenticate before body validation, so a bad key is 401 whatever the payload.
+  app.addHook("onRequest", apiKeyResolver(sql));
+  registerKeyRequestLog(app, sql);
   app.addHook("preHandler", sessionResolver(sql));
 
   app.get("/health", async () => ({ status: "alive" }));
@@ -96,7 +101,7 @@ export async function buildApp(cfg: Config, sql: Sql, opts: { logger?: boolean }
     return reply.type("text/plain; version=0.0.4").send(prometheus(snap, evaluate(snap, DEFAULT_THRESHOLDS, cfg)));
   });
 
-  for (const r of [authRoutes, orgRoutes, uploadRoutes, projectRoutes, clipRoutes, presetRoutes, billingRoutes, publishingRoutes, storageRoutes]) {
+  for (const r of [authRoutes, orgRoutes, uploadRoutes, projectRoutes, clipRoutes, presetRoutes, billingRoutes, publishingRoutes, storageRoutes, apiKeyRoutes]) {
     await app.register(async (scope) => r(scope, deps));
   }
   return app;

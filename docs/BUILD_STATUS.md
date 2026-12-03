@@ -1,6 +1,6 @@
 # Build status
 
-Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last updated 2026-12-03 (M8).
+Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last updated 2026-12-03 (M9 Developer API).
 
 ## Milestones
 
@@ -15,6 +15,7 @@ Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last upd
 | M6 Workspace product features | verified | Gate met: two workspaces operate independently (API test over presets, members, balances, exports); editing a Recipe or Brand Kit never changes existing projects, clips or exports (project snapshot + exact version reference; verified in API tests and live in the browser); concurrent accounting tests pass (10 parallel creates against 3 units → exactly 3). Recipes, Brand Kits (caption style), owner/admin/editor/viewer members, viewer-download policy, usage page and transactional credit reservations are live. Collections were not needed and were not built. |
 | M7 Commercial integrations | blocked_external | Implemented and tested against local fakes of the documented Stripe and Google/YouTube APIs: signed, idempotent, reorder-safe webhooks with reconciliation (PAY-01), entitlements enforced at project creation and in the worker's job claim, YouTube OAuth + PKCE with sealed tokens and revocation, approval → schedule (time zones, DST) → resumable upload → processing → published, lost-reply reconciliation and UNKNOWN_EXTERNAL_RESULT (PUB-01). **The gate needs real sandbox evidence, which needs credentials the owner has not provided yet** (itemised under External integrations). Nothing was simulated as a sandbox success. |
 | M8 Production readiness and measurement | blocked_external | All M8 work done with evidence (benchmarks, verified backup/restore, production-build run, preflight, alarms, runbooks, OpenAPI, seed, fixture manifest, 5 defects fixed incl. 1 critical). The gate (Level B readiness) waits on M7 sandbox evidence (credentials deferred by the owner), real-speech accuracy, and a first container build. |
+| M9 module 1: Developer API | verified | Spec §13 evidence met: authorization, rate and idempotency tests on real Postgres (10), the tenant sweep now covers key routes, and a live journey (upload → project → export → download) ran with only an API key through the web proxy (15/15). Keys hashed, scoped, bound to the creator's role, quota-limited, logged. |
 
 ## Environment
 Windows 10, i5-6300U 4 threads, 16 GB RAM, no GPU. Node 24.22.1, pnpm 10.34.3, Python 3.13.7,
@@ -155,6 +156,22 @@ Gate: the M8 work is complete, but "Level B technical readiness" cannot be claim
 verified with real sandbox evidence (Stripe test mode, YouTube), which waits for credentials. Accuracy on real human
 speech (EN/HI) and container deployment are also unmeasured. Software tests establish none of customer demand,
 retention or business potential.
+
+### M9 module 1: Developer API (2026-12-03) — [docs/evidence/m9](evidence/m9)
+
+| Evidence | Result |
+|---|---|
+| `apps/api/test/integration/apikeys.test.ts` (real Postgres) | 10 passed: key shown once and stored as a hash; only admins manage keys; keys refused on account/member/billing/publishing/key routes; no cookie, CSRF or workspace header needed; read scope cannot write; idempotent replay and 409 on a changed body; bound to one workspace (other workspace 404, no leak); malformed, wrong-secret, revoked and expired keys 401; a Bearer header never falls back to a cookie; creator demoted → narrowed, creator removed → 401; quota: 3/min gives 200×3 then 429 with Retry-After and rate headers; request log with route patterns and error codes, no secret, not readable by another workspace; 20-key cap |
+| AUTH-01/02 sweep (`api.test.ts`) | `/v1/api-keys/:id/*` covered: other tenant 404, viewer 403 |
+| OpenAPI | 37 operations accept keys (16 read, 21 write) with `x-api-key-scope`; a unit test checks the document matches enforcement |
+| Worker sweep | request logs trimmed after 30 days, quota windows after 1 hour (`test_reliability.py`) |
+| Secrets scan | recognises `ulx_` keys (planted canary caught) |
+| Live, `scripts/e2e-m9.mjs` through the web proxy | 15/15: key created; 32 MB upload, validation, project (idempotent retry → same project), 2 clips, burned-caption export, signed download decodes to the composition length; quota headers; refused routes; 127 log entries; revoked key refused |
+| Browser | Settings → API keys: create (key shown once with copy), list with prefix, request log (including a refused call), revoke ([screenshot](evidence/m9/ui-api-keys-revoked.jpg)) |
+| Full suites | `pnpm check`: 137 TS + 70 Python; `pnpm test:db`: 15 + 49 + 26, 0 skipped |
+
+Supported domain and limits: [developer-api.md](developer-api.md), [supported-features.md](supported-features.md).
+Not built: outbound webhooks (next module), third-party OAuth apps, SDKs, per-endpoint scopes.
 
 ## Acceptance test map
 

@@ -559,13 +559,15 @@ describe("AUTH-01 / AUTH-02 sweep over every route", () => {
                              VALUES (${owner.orgId}, 'youtube', 'UCsecretchannel', 'Secret channel', ${["s"]}, 'sealed', 'connected') RETURNING id`;
     const [task] = await sql`INSERT INTO publish_tasks (organization_id, export_id, clip_id, revision, account_id, metadata, state)
                              VALUES (${owner.orgId}, ${exp.id}, ${clip!.id}, 1, ${acct!.id}, ${sql.json({ title: "Secret video", description: "", privacy: "private" })}, 'DRAFT') RETURNING id`;
+    const apiKey = (await owner.req("POST", "/v1/api-keys", { name: "Secret key", scope: "write" })).json();
     const ids: Record<string, string> = {
+      "/v1/api-keys/:id": apiKey.id,
       "/v1/assets/:id": assetId, "/v1/uploads/:id": upload.id, "/v1/projects/:id": p.id, "/v1/clips/:id": clip!.id,
       "/v1/exports/:id": exp.id, "/v1/jobs/:id": job!.id, "/v1/recipes/:id": rec.id, "/v1/brand-kits/:id": kit.id,
       "/v1/publish-tasks/:id": task!.id, "/v1/social/accounts/:id": acct!.id,
     };
     const secrets = [assetId, upload.id, clip!.id, exp.id, rec.series_id, kit.series_id, "Secret title", "Secret explanation", "Secret recipe", "Secret kit",
-      "Secret channel", "UCsecretchannel", "Secret video", "storage/objects", "object_key"];
+      "Secret channel", "UCsecretchannel", "Secret video", "storage/objects", "object_key", "Secret key", apiKey.key.slice(4, 16)];
     const vEmail = (viewer as unknown as { email: string }).email;
     expect((await owner.req("POST", "/v1/orgs/current/members", { email: vEmail, role: "viewer" })).statusCode).toBe(201);
     viewer.orgId = owner.orgId;

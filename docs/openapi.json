@@ -17,6 +17,12 @@
         "type": "apiKey",
         "in": "cookie",
         "name": "uc_session"
+      },
+      "apiKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "ulx_<prefix>_<secret>",
+        "description": "Workspace API key (docs/developer-api.md). Operations list the scope they need in x-api-key-scope; others refuse keys."
       }
     },
     "parameters": {
@@ -28,6 +34,26 @@
         "schema": {
           "type": "string",
           "format": "uuid"
+        }
+      },
+      "OrgOptional": {
+        "name": "x-ulixes-org",
+        "in": "header",
+        "required": false,
+        "description": "Required with a session cookie. With an API key it defaults to the key's workspace and must match it when sent.",
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "CsrfSession": {
+        "name": "x-ulixes-csrf",
+        "in": "header",
+        "required": false,
+        "description": "Required (value 1) with a session cookie; not used with an API key.",
+        "schema": {
+          "type": "string",
+          "const": "1"
         }
       },
       "Csrf": {
@@ -223,18 +249,195 @@
         }
       }
     },
-    "/v1/assets/{id}": {
-      "delete": {
-        "operationId": "deleteV1AssetsById",
+    "/v1/api-keys": {
+      "get": {
+        "operationId": "getV1ApiKeys",
         "tags": [
-          "assets"
+          "api_keys"
         ],
         "security": [
           {
             "session": []
           }
         ],
-        "x-min-role": "editor",
+        "x-min-role": "admin",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Org"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success (2xx; creation endpoints answer 201 or 202)."
+          },
+          "400": {
+            "description": "Invalid request (code says which rule failed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role too low for this action.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postV1ApiKeys",
+        "tags": [
+          "api_keys"
+        ],
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-min-role": "admin",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Org"
+          },
+          {
+            "$ref": "#/components/parameters/Csrf"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name",
+                  "scope"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "scope": {
+                    "enum": [
+                      "read",
+                      "write"
+                    ]
+                  },
+                  "rate_limit_per_minute": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 6000
+                  },
+                  "expires_in_days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 730
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success (2xx; creation endpoints answer 201 or 202)."
+          },
+          "400": {
+            "description": "Invalid request (code says which rule failed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role too low for this action.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: stale revision, idempotency key reused with a different body, or state changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/api-keys/{id}/requests": {
+      "get": {
+        "operationId": "getV1ApiKeysByIdRequests",
+        "tags": [
+          "api_keys"
+        ],
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-min-role": "admin",
         "parameters": [
           {
             "name": "id",
@@ -242,7 +445,98 @@
             "required": true,
             "schema": {
               "type": "string",
-              "pattern": "^[0-9a-f-]{36}$"
+              "pattern": "^[0-9a-fA-F-]{36}$"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]{1,18}$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]{1,3}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Org"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success (2xx; creation endpoints answer 201 or 202)."
+          },
+          "400": {
+            "description": "Invalid request (code says which rule failed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role too low for this action.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/api-keys/{id}/revoke": {
+      "post": {
+        "operationId": "postV1ApiKeysByIdRevoke",
+        "tags": [
+          "api_keys"
+        ],
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "x-min-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F-]{36}$"
             }
           },
           {
@@ -307,18 +601,24 @@
             }
           }
         }
-      },
-      "get": {
-        "operationId": "getV1AssetsById",
+      }
+    },
+    "/v1/assets/{id}": {
+      "delete": {
+        "operationId": "deleteV1AssetsById",
         "tags": [
           "assets"
         ],
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
-        "x-min-role": "viewer",
+        "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -330,7 +630,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
+          },
+          {
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "responses": {
@@ -369,6 +672,111 @@
           },
           "404": {
             "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict: stale revision, idempotency key reused with a different body, or state changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "getV1AssetsById",
+        "tags": [
+          "assets"
+        ],
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "x-min-role": "viewer",
+        "x-api-key-scope": "read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f-]{36}$"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/OrgOptional"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success (2xx; creation endpoints answer 201 or 202)."
+          },
+          "400": {
+            "description": "Invalid request (code says which rule failed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role too low for this action.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -793,12 +1201,16 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -844,6 +1256,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -855,15 +1277,19 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "requestBody": {
@@ -996,6 +1422,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1009,9 +1445,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
             "name": "id",
@@ -1023,7 +1463,7 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -1062,6 +1502,16 @@
           },
           "404": {
             "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1082,9 +1532,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -1096,10 +1550,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "responses": {
@@ -1148,6 +1602,16 @@
           },
           "409": {
             "description": "Conflict: stale revision, idempotency key reused with a different body, or state changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1168,9 +1632,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -1182,10 +1650,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "responses": {
@@ -1241,6 +1709,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1254,9 +1732,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -1268,10 +1750,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "requestBody": {
@@ -1408,6 +1890,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1421,9 +1913,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
             "name": "id",
@@ -1435,7 +1931,7 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -1474,6 +1970,16 @@
           },
           "404": {
             "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1494,9 +2000,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
             "name": "id",
@@ -1508,7 +2018,7 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -1554,6 +2064,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -1565,9 +2085,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -1579,10 +2103,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "requestBody": {
@@ -1661,6 +2185,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1674,9 +2208,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -1688,10 +2226,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "requestBody": {
@@ -1777,6 +2315,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1790,9 +2338,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -1804,10 +2356,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "requestBody": {
@@ -1892,6 +2444,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1905,12 +2467,16 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -1949,6 +2515,16 @@
           },
           "404": {
             "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1969,9 +2545,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
             "name": "id",
@@ -1983,7 +2563,7 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -2029,6 +2609,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -2042,9 +2632,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -2056,10 +2650,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "responses": {
@@ -2115,6 +2709,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -2128,9 +2732,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
             "name": "id",
@@ -2142,7 +2750,7 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -2181,6 +2789,16 @@
           },
           "404": {
             "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2837,12 +3455,16 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -2888,6 +3510,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -2899,15 +3531,19 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "requestBody": {
@@ -3062,6 +3698,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -3075,9 +3721,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -3089,10 +3739,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "responses": {
@@ -3148,6 +3798,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -3159,9 +3819,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
             "name": "id",
@@ -3173,7 +3837,7 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -3212,6 +3876,16 @@
           },
           "404": {
             "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3232,9 +3906,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -3246,10 +3924,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "responses": {
@@ -3305,6 +3983,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -3318,9 +4006,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
             "name": "id",
@@ -3332,7 +4024,7 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -3371,6 +4063,16 @@
           },
           "404": {
             "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3391,9 +4093,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
             "name": "id",
@@ -3405,7 +4111,7 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -3444,6 +4150,16 @@
           },
           "404": {
             "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3464,9 +4180,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
             "name": "id",
@@ -3478,7 +4198,7 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -3517,6 +4237,16 @@
           },
           "404": {
             "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4375,12 +5105,16 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -4426,6 +5160,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -4437,15 +5181,19 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "requestBody": {
@@ -4568,6 +5316,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -4581,9 +5339,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
             "name": "id",
@@ -4595,7 +5357,7 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -4634,6 +5396,16 @@
           },
           "404": {
             "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4654,9 +5426,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -4668,10 +5444,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "responses": {
@@ -4720,6 +5496,16 @@
           },
           "409": {
             "description": "Conflict: stale revision, idempotency key reused with a different body, or state changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4740,9 +5526,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -4754,10 +5544,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "responses": {
@@ -4813,6 +5603,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -4826,9 +5626,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -4840,10 +5644,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "requestBody": {
@@ -4963,6 +5767,16 @@
           },
           "409": {
             "description": "Conflict: stale revision, idempotency key reused with a different body, or state changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5170,15 +5984,19 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "requestBody": {
@@ -5265,6 +6083,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -5278,9 +6106,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -5292,10 +6124,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "responses": {
@@ -5351,6 +6183,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -5362,9 +6204,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -5376,7 +6222,7 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -5415,6 +6261,16 @@
           },
           "404": {
             "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5435,9 +6291,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -5449,10 +6309,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "responses": {
@@ -5508,6 +6368,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -5521,9 +6391,13 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "editor",
+        "x-api-key-scope": "write",
         "parameters": [
           {
             "name": "id",
@@ -5535,10 +6409,10 @@
             }
           },
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           },
           {
-            "$ref": "#/components/parameters/Csrf"
+            "$ref": "#/components/parameters/CsrfSession"
           }
         ],
         "requestBody": {
@@ -5620,6 +6494,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -5633,12 +6517,16 @@
         "security": [
           {
             "session": []
+          },
+          {
+            "apiKey": []
           }
         ],
         "x-min-role": "viewer",
+        "x-api-key-scope": "read",
         "parameters": [
           {
-            "$ref": "#/components/parameters/Org"
+            "$ref": "#/components/parameters/OrgOptional"
           }
         ],
         "responses": {
@@ -5677,6 +6565,16 @@
           },
           "404": {
             "description": "Not found, or not in this workspace (indistinguishable by design).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "API key over its per-minute quota (Retry-After, x-ratelimit-* headers).",
             "content": {
               "application/json": {
                 "schema": {

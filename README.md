@@ -10,7 +10,7 @@ that you can correct, trim, reorder, reframe and export — running entirely on 
 - What is supported, experimental or missing: [docs/supported-features.md](docs/supported-features.md)
 - Measured speed and accuracy on this hardware: [docs/BENCHMARK.md](docs/BENCHMARK.md)
 - Deploying (verified as processes; containers written but unbuilt): [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
-- HTTP API (generated): [docs/openapi.json](docs/openapi.json)
+- HTTP API (generated): [docs/openapi.json](docs/openapi.json); using it with API keys: [docs/developer-api.md](docs/developer-api.md)
 - Original research and starter pack (reference only): [docs/reference/](docs/reference/)
 
 ## What works locally (Level A) and what is not connected
@@ -31,6 +31,7 @@ that you can correct, trim, reorder, reframe and export — running entirely on 
 | Retention, deletion, crash recovery, cleanup sweeper | Local, real |
 | Object storage | Local filesystem behind signed URLs. **No S3 driver** (any other `STORAGE_DRIVER` is refused) |
 | Backups, alarms, metrics, deployment preflight | Local, real (online backup verified by a restore; `pnpm ops:alarms`; `pnpm preflight --production`) |
+| Developer API: workspace API keys (read/write), quotas, request logs | Local, real (M9) |
 | Email (verification, invites), SSO, other social networks | **Not implemented** |
 
 ## Layout

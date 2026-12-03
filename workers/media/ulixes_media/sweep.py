@@ -66,6 +66,7 @@ def sweep(cfg: Config, conn: psycopg.Connection, *, grace_s: float = 3600.0) -> 
         _expire_sources(conn, counts)
         _finish_stuck_cancels(conn, counts, grace_s)
         _reconcile_credits(conn, counts)
+        _trim_api_key_logs(conn, counts)
         _purge(cfg, conn, counts, grace_s)
         if counts:
             log.info("sweep: %s", counts)
@@ -96,6 +97,20 @@ def _expire_uploads(cfg: Config, conn: psycopg.Connection, counts: dict[str, int
         for d in mp.iterdir():
             if d.is_dir() and UUID.match(d.name) and d.name not in live:
                 _rm(d, counts, "multipart_dirs_removed")
+
+
+API_KEY_LOG_DAYS = 30
+
+
+def _trim_api_key_logs(conn: psycopg.Connection, counts: dict[str, int]) -> None:
+    """Developer API request logs are kept 30 days; quota windows only matter for the current minute."""
+    with conn.transaction(), conn.cursor() as cur:
+        n = cur.execute("DELETE FROM api_key_requests WHERE occurred_at < now() - make_interval(days => %s)", (API_KEY_LOG_DAYS,)).rowcount
+        w = cur.execute("DELETE FROM api_key_usage WHERE window_start < now() - interval '1 hour'").rowcount
+        if n:
+            counts["api_key_requests_trimmed"] = n
+        if w:
+            counts["api_key_usage_windows_trimmed"] = w
 
 
 def _expire_sources(conn: psycopg.Connection, counts: dict[str, int]) -> None:

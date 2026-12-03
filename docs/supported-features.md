@@ -58,6 +58,17 @@ Limits are the configured defaults (see `.env.example`) or measured values from 
 | YouTube publishing (OAuth, approval, scheduling with time zones, resumable upload) | disabled / experimental | Off without Google OAuth settings. Never posted to real YouTube; sandbox run pending credentials |
 | Other social networks, team billing seats, coupons, tax | unimplemented | |
 
+## Developer API (M9)
+
+| Feature | Status | Limits and notes |
+|---|---|---|
+| Workspace API keys (read / write), hashed, expiring, revocable | working | Admins create them in Settings → API keys; at most 20 active per workspace. Never more than the creator's role |
+| Key access to uploads, projects, clips, exports, Recipes, Brand Kits, usage | working | Members, billing, publishing, workspace settings and keys are never reachable with a key |
+| Per-key quota (requests per minute) with rate-limit headers | working | 1–6000 per minute; shared across API processes |
+| Request log per key (30 days) | working | Route pattern, status, error code and duration only |
+| OpenAPI documentation with key scopes | working | `docs/openapi.json`, guide in `docs/developer-api.md` |
+| Outbound webhooks, OAuth apps for third parties, SDKs | unimplemented | Outbound webhooks are the next M9 module |
+
 ## Operations
 
 | Feature | Status | Limits and notes |

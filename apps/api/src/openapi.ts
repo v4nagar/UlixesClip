@@ -5,6 +5,7 @@
  * Response bodies are not schema-validated by the server, so they are described by status code and the shared error
  * envelope only.
  */
+import { keyRouteAllowed } from "./apikeys.js";
 import type { RouteAccess } from "./auth.js";
 
 type JsonSchema = Record<string, unknown>;
@@ -41,21 +42,26 @@ export function openapi(routes: RouteInfo[], version: string): Record<string, un
     const mutating = !["get", "head"].includes(method);
     const params: unknown[] = [...parameters(r.schema?.params, "path"), ...parameters(r.schema?.querystring ?? r.schema?.query, "query")];
     for (const m of path.matchAll(/\{([A-Za-z_]+)\}/g)) if (!params.some((p) => (p as { name: string; in: string }).name === m[1] && (p as { in: string }).in === "path")) params.unshift({ name: m[1], in: "path", required: true, schema: { type: "string" } });
-    if (r.access?.org) params.push({ $ref: "#/components/parameters/Org" });
+    const minRole = r.access?.minRole ?? "viewer";
+    // API keys reach allowlisted workspace routes up to the editor role (read → viewer, write → editor).
+    const keyScope = r.access?.org && keyRouteAllowed(r.url) ? (minRole === "viewer" ? "read" : minRole === "editor" ? "write" : null) : null;
+    if (r.access?.org) params.push({ $ref: keyScope ? "#/components/parameters/OrgOptional" : "#/components/parameters/Org" });
     const cookieAuth = !!r.access && !r.url.startsWith("/v1/webhooks/");
-    if (mutating && cookieAuth) params.push({ $ref: "#/components/parameters/Csrf" });
+    if (mutating && cookieAuth) params.push({ $ref: keyScope ? "#/components/parameters/CsrfSession" : "#/components/parameters/Csrf" });
     const op: Record<string, unknown> = {
       operationId: `${method}${path.replace(/\{([^}]+)\}/g, "By_$1").replace(/[^A-Za-z0-9]+(.)?/g, (_m, c: string | undefined) => (c ? c.toUpperCase() : ""))}`,
       tags: [tagOf(r.url)],
-      ...(r.access ? { security: [{ session: [] }] } : { security: [] }),
-      ...(r.access?.org ? { "x-min-role": r.access.minRole ?? "viewer" } : {}),
+      ...(r.access ? { security: keyScope ? [{ session: [] }, { apiKey: [] }] : [{ session: [] }] } : { security: [] }),
+      ...(r.access?.org ? { "x-min-role": minRole } : {}),
+      ...(keyScope ? { "x-api-key-scope": keyScope } : {}),
       ...(params.length ? { parameters: params } : {}),
       ...(r.schema?.body ? { requestBody: { required: true, content: { "application/json": { schema: r.schema.body } } } } : {}),
       responses: {
         "200": { description: "Success (2xx; creation endpoints answer 201 or 202)." },
         "400": errorResponse("Invalid request (code says which rule failed)."),
         ...(r.access ? { "401": errorResponse("Not signed in.") } : {}),
-        ...(r.access?.org ? { "403": errorResponse("Role too low for this action."), "404": errorResponse("Not found, or not in this workspace (indistinguishable by design).") } : {}),
+        ...(keyScope ? { "429": errorResponse("API key over its per-minute quota (Retry-After, x-ratelimit-* headers).") } : {}),
+      ...(r.access?.org ? { "403": errorResponse("Role too low for this action."), "404": errorResponse("Not found, or not in this workspace (indistinguishable by design).") } : {}),
         ...(mutating ? { "409": errorResponse("Conflict: stale revision, idempotency key reused with a different body, or state changed.") } : {}),
       },
     };
@@ -71,9 +77,14 @@ export function openapi(routes: RouteInfo[], version: string): Record<string, un
     },
     servers: [{ url: "/api", description: "through the web app (browsers)" }],
     components: {
-      securitySchemes: { session: { type: "apiKey", in: "cookie", name: "uc_session" } },
+      securitySchemes: {
+        session: { type: "apiKey", in: "cookie", name: "uc_session" },
+        apiKey: { type: "http", scheme: "bearer", bearerFormat: "ulx_<prefix>_<secret>", description: "Workspace API key (docs/developer-api.md). Operations list the scope they need in x-api-key-scope; others refuse keys." },
+      },
       parameters: {
         Org: { name: "x-ulixes-org", in: "header", required: true, description: "Active workspace id; membership is checked on every request.", schema: { type: "string", format: "uuid" } },
+        OrgOptional: { name: "x-ulixes-org", in: "header", required: false, description: "Required with a session cookie. With an API key it defaults to the key's workspace and must match it when sent.", schema: { type: "string", format: "uuid" } },
+        CsrfSession: { name: "x-ulixes-csrf", in: "header", required: false, description: "Required (value 1) with a session cookie; not used with an API key.", schema: { type: "string", const: "1" } },
         Csrf: { name: "x-ulixes-csrf", in: "header", required: true, description: "Must be 1. A custom header cannot be sent cross-site without a CORS preflight, which is never granted; a present Origin must equal APP_ORIGIN.", schema: { type: "string", const: "1" } },
       },
       schemas: {

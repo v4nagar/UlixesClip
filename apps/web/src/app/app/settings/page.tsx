@@ -44,8 +44,31 @@ interface Billing {
   subscriptions: Array<{ id_suffix: string; status: string; plan_id: string | null; current_period_end: string | null; cancel_at_period_end: boolean; reconciled_at: string }>;
   has_customer: boolean;
 }
-type Tab = "workspace" | "members" | "usage" | "billing";
-const TABS: Tab[] = ["workspace", "members", "usage", "billing"];
+type Tab = "workspace" | "members" | "usage" | "billing" | "api-keys";
+const TABS: Tab[] = ["workspace", "members", "usage", "billing", "api-keys"];
+const TAB_LABEL: Record<Tab, string> = { workspace: "workspace", members: "members", usage: "usage", billing: "billing", "api-keys": "API keys" };
+interface ApiKey {
+  id: string;
+  name: string;
+  prefix: string;
+  scope: "read" | "write";
+  rate_limit_per_minute: number;
+  created_by_email: string;
+  created_at: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+  state: "active" | "revoked" | "expired";
+}
+interface KeyRequest {
+  id: string;
+  request_id: string;
+  method: string;
+  route: string;
+  status: number;
+  error_code: string | null;
+  duration_ms: number;
+  occurred_at: string;
+}
 
 const STATE_LABEL = { reserved: "Reserved", settled: "Charged", released: "Returned" } as const;
 
@@ -72,10 +95,10 @@ export default function SettingsPage() {
           {sessionOrg.name} · you are {sessionOrg.role}
         </p>
       </div>
-      <div className="tabs" role="tablist" style={{ maxWidth: 560 }}>
+      <div className="tabs" role="tablist" style={{ maxWidth: 680 }}>
         {TABS.map((t) => (
           <button key={t} className="btn" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
-            {t[0]!.toUpperCase() + t.slice(1)}
+            {TAB_LABEL[t][0]!.toUpperCase() + TAB_LABEL[t].slice(1)}
           </button>
         ))}
       </div>
@@ -84,6 +107,7 @@ export default function SettingsPage() {
       {tab === "members" && <MembersTab myId={me.user.id} myRole={sessionOrg.role} />}
       {tab === "usage" && <UsageTab />}
       {tab === "billing" && <BillingTab isOwner={sessionOrg.role === "owner"} />}
+      {tab === "api-keys" && <ApiKeysTab isAdmin={isAdmin} />}
     </div>
   );
 }
@@ -566,6 +590,266 @@ function BillingTab({ isOwner }: { isOwner: boolean }) {
         Units from a paid period are added when Stripe reports the invoice paid and stay usable until shortly after that period ends. Canceling keeps units you
         already have.
       </p>
+    </div>
+  );
+}
+
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "never");
+
+function ApiKeysTab({ isAdmin }: { isAdmin: boolean }) {
+  const [keys, setKeys] = useState<ApiKey[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [name, setName] = useState("");
+  const [scope, setScope] = useState<"read" | "write">("read");
+  const [limit, setLimit] = useState(120);
+  const [expires, setExpires] = useState("90");
+  const [created, setCreated] = useState<{ name: string; key: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [logFor, setLogFor] = useState<ApiKey | null>(null);
+  const [log, setLog] = useState<KeyRequest[] | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setKeys((await api<{ items: ApiKey[] }>("GET", "/v1/api-keys")).items);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Failed to load API keys.");
+    }
+  }, []);
+  useEffect(() => {
+    if (isAdmin) load();
+  }, [isAdmin, load]);
+
+  if (!isAdmin)
+    return (
+      <div className="card">
+        <p style={{ margin: 0 }}>Only workspace owners and admins can create or see API keys.</p>
+      </div>
+    );
+
+  async function create(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    setCopied(false);
+    try {
+      const r = await api<ApiKey & { key: string }>("POST", "/v1/api-keys", {
+        name: name.trim(),
+        scope,
+        rate_limit_per_minute: limit,
+        ...(expires === "never" ? {} : { expires_in_days: Number(expires) }),
+      });
+      setCreated({ name: r.name, key: r.key });
+      setName("");
+      await load();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Failed to create the key.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revoke(k: ApiKey) {
+    if (!confirm(`Revoke "${k.name}"? Anything using it stops working immediately. This cannot be undone.`)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api("POST", `/v1/api-keys/${k.id}/revoke`);
+      await load();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Failed to revoke the key.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function showLog(k: ApiKey) {
+    setLogFor(k);
+    setLog(null);
+    load(); // refresh "Last used" alongside the log
+    try {
+      setLog((await api<{ items: KeyRequest[] }>("GET", `/v1/api-keys/${k.id}/requests?limit=50`)).items);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Failed to load the request log.");
+    }
+  }
+
+  return (
+    <div className="stack">
+      <form className="card stack" onSubmit={create}>
+        <h2>Create an API key</h2>
+        <p className="sub" style={{ margin: 0 }}>
+          Keys let scripts and other services use this workspace&apos;s uploads, projects, clips, exports, recipes and brand kits.
+          A key acts for you and never with more than your own role. It cannot manage members, billing, publishing or other keys.
+          See the developer guide in <code>docs/developer-api.md</code>.
+        </p>
+        <div className="row" style={{ alignItems: "end", flexWrap: "wrap" }}>
+          <label style={{ flex: "2 1 200px" }}>
+            Name
+            <input required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Nightly import" />
+          </label>
+          <label style={{ flex: "1 1 160px" }}>
+            Access
+            <select value={scope} onChange={(e) => setScope(e.target.value as "read" | "write")}>
+              <option value="read">Read only</option>
+              <option value="write">Read and write</option>
+            </select>
+          </label>
+          <label style={{ flex: "1 1 140px" }}>
+            Requests per minute
+            <input type="number" min={1} max={6000} required value={limit} onChange={(e) => setLimit(Number(e.target.value))} />
+          </label>
+          <label style={{ flex: "1 1 140px" }}>
+            Expires
+            <select value={expires} onChange={(e) => setExpires(e.target.value)}>
+              <option value="30">in 30 days</option>
+              <option value="90">in 90 days</option>
+              <option value="365">in 1 year</option>
+              <option value="never">never</option>
+            </select>
+          </label>
+          <button className="btn primary" disabled={busy || !name.trim()}>
+            Create key
+          </button>
+        </div>
+      </form>
+
+      {created && (
+        <div className="alert warn stack" role="status">
+          <strong>Copy the key for &quot;{created.name}&quot; now. It will not be shown again.</strong>
+          <code style={{ overflowWrap: "anywhere", userSelect: "all" }} data-testid="new-api-key">
+            {created.key}
+          </code>
+          <div className="row">
+            <button
+              type="button"
+              className="btn"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(created.key);
+                  setCopied(true);
+                } catch {
+                  setCopied(false);
+                }
+              }}
+            >
+              {copied ? "Copied" : "Copy"}
+            </button>
+            <button type="button" className="btn" onClick={() => setCreated(null)}>
+              I&apos;ve stored it
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="alert bad" role="alert">
+          {error}
+        </div>
+      )}
+
+      <div className="card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Key</th>
+              <th>Access</th>
+              <th>Last used</th>
+              <th>State</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {keys?.length === 0 && (
+              <tr>
+                <td colSpan={6} className="sub">
+                  No API keys yet.
+                </td>
+              </tr>
+            )}
+            {(keys ?? []).map((k) => (
+              <tr key={k.id}>
+                <td>
+                  {k.name}
+                  <div className="sub">by {k.created_by_email}</div>
+                </td>
+                <td>
+                  <code>{k.prefix}</code>
+                </td>
+                <td>
+                  {k.scope === "write" ? "Read and write" : "Read only"}
+                  <div className="sub">{k.rate_limit_per_minute}/min</div>
+                </td>
+                <td>{when(k.last_used_at)}</td>
+                <td>
+                  {k.state}
+                  {k.state === "active" && k.expires_at && <div className="sub">until {new Date(k.expires_at).toLocaleDateString()}</div>}
+                </td>
+                <td style={{ whiteSpace: "nowrap" }}>
+                  <button className="btn" onClick={() => showLog(k)}>
+                    Requests
+                  </button>{" "}
+                  {k.state === "active" && (
+                    <button className="btn danger" disabled={busy} onClick={() => revoke(k)}>
+                      Revoke
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {logFor && (
+        <div className="card stack">
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <h2 style={{ margin: 0 }}>Recent requests: {logFor.name}</h2>
+            <button className="btn" onClick={() => setLogFor(null)}>
+              Close
+            </button>
+          </div>
+          <p className="sub" style={{ margin: 0 }}>
+            Last 50 requests made with this key, kept for 30 days. Request bodies and addresses are not recorded.
+          </p>
+          {log === null ? (
+            <p className="sub">Loading…</p>
+          ) : log.length === 0 ? (
+            <p className="sub">This key has not been used yet.</p>
+          ) : (
+            <div style={{ overflowX: "auto" }}>
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Request</th>
+                    <th>Status</th>
+                    <th>Duration</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {log.map((r) => (
+                    <tr key={r.id}>
+                      <td>{new Date(r.occurred_at).toLocaleString()}</td>
+                      <td>
+                        <code>
+                          {r.method} {r.route}
+                        </code>
+                      </td>
+                      <td>
+                        {r.status}
+                        {r.error_code && <div className="sub">{r.error_code}</div>}
+                      </td>
+                      <td>{r.duration_ms} ms</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

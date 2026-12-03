@@ -1,0 +1,16 @@
+PASS write key created and shown once
+PASS upload of 32.2 MB completed with the key (4 parts)
+PASS asset validated: 93.2 s
+PASS project created; retry with the same Idempotency-Key returned the same project
+PASS project READY
+PASS 2 clip(s) suggested
+PASS export READY for r1
+PASS downloaded export decodes: 38.967 s = composition
+PASS quota headers present (limit 600, remaining 556)
+PASS GET /v1/me refused for keys (403 api_key.route_not_allowed)
+PASS GET /v1/api-keys refused for keys (403 api_key.route_not_allowed)
+PASS GET /v1/orgs/current/members refused for keys (403 api_key.route_not_allowed)
+PASS GET /v1/billing refused for keys (403 api_key.route_not_allowed)
+PASS request log: 127 entries, route patterns only, no secret
+PASS revoked key refused on the next request
+all checks passed

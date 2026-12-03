@@ -1,0 +1,88 @@
+
+> ulixesclip@ test:db D:\UlixesClip
+> pnpm --filter @ulixes/db test:db && pnpm --filter @ulixes/api test:db && node scripts/run-py.mjs -m pytest workers/media/tests/test_probe_job.py workers/media/tests/test_analyze_job.py workers/media/tests/test_reliability.py -q -rs
+
+
+> @ulixes/db@0.1.0 test:db D:\UlixesClip\packages\db
+> node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mD:/UlixesClip/packages/db[39m
+
+ [32m✓[39m test/integration/schema.test.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 1309[2mms[22m[39m
+ [32m✓[39m test/integration/backup.test.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 34603[2mms[22m[39m
+   [33m[2m✓[22m[39m backup → restore → verify[2m > [22mround-trips every row and object exactly, resets sequences, and skips job scratch [33m 2939[2mms[22m[39m
+   [33m[2m✓[22m[39m backup → restore → verify[2m > [22mdetects tampering, a missing object and a dangling live reference [33m 2152[2mms[22m[39m
+   [33m[2m✓[22m[39m backup → restore → verify[2m > [22mrefuses a corrupt backup, a non-empty target, and a backup from an unknown schema version, before writing anything [33m 4295[2mms[22m[39m
+   [33m[2m✓[22m[39m backup → restore → verify[2m > [22mverifyBackup restores into a scratch database and directory and removes both [33m 13411[2mms[22m[39m
+   [33m[2m✓[22m[39m migration recovery[2m > [22mrefuses to migrate a database that is not UTF-8 (Hindi text would be unstorable) [33m 882[2mms[22m[39m
+   [33m[2m✓[22m[39m migration recovery[2m > [22ma failing migration rolls back the whole run; fixing it and re-running applies both [33m 790[2mms[22m[39m
+   [33m[2m✓[22m[39m migration recovery[2m > [22mrefuses to run when an applied migration was edited [33m 674[2mms[22m[39m
+   [33m[2m✓[22m[39m migration recovery[2m > [22mconcurrent starters apply each migration once [33m 1585[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m2 passed[39m[22m[90m (2)[39m
+[2m      Tests [22m [1m[32m15 passed[39m[22m[90m (15)[39m
+[2m   Start at [22m 15:23:39
+[2m   Duration [22m 36.15s[2m (transform 382ms, setup 0ms, collect 673ms, tests 35.91s, environment 1ms, prepare 821ms)[22m
+
+
+> @ulixes/api@0.1.0 test:db D:\UlixesClip\apps\api
+> node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration --no-file-parallelism
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mD:/UlixesClip/apps/api[39m
+
+ [32m✓[39m test/integration/api.test.ts [2m([22m[2m29 tests[22m[2m)[22m[33m 7231[2mms[22m[39m
+   [33m[2m✓[22m[39m previews and exports[2m > [22mcreates exports of an exact revision, lists, downloads, cancels; enforces roles and tenancy [33m 322[2mms[22m[39m
+   [33m[2m✓[22m[39m EDIT-01 / EDIT-02 reversible editor[2m > [22mEDIT-02: correction, cut, reorder, crop, style, gain; undo/redo/restore as new revisions; validation errors [33m 315[2mms[22m[39m
+   [33m[2m✓[22m[39m EDIT-01 / EDIT-02 reversible editor[2m > [22mviewers cannot edit, other tenants get 404, deleted projects cannot be edited [33m 305[2mms[22m[39m
+   [33m[2m✓[22m[39m AUTH-01 / AUTH-02 sweep over every route[2m > [22manother tenant gets a non-disclosing 404 and a viewer cannot write, on every route that takes an id [33m 542[2mms[22m[39m
+   [33m[2m✓[22m[39m M6 credit accounting[2m > [22mrefuses work beyond the balance without creating anything; concurrent submissions never overspend [33m 361[2mms[22m[39m
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mdraft → approved → scheduled → uploading → processing → published, with approval rights and DST validation
+[22m[39m[integrations] publish.upload 1ac79c59-2fea-42bd-a822-3ac223e548c6 → PLATFORM_PROCESSING
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mdraft → approved → scheduled → uploading → processing → published, with approval rights and DST validation
+[22m[39m[integrations] publish.upload 1ac79c59-2fea-42bd-a822-3ac223e548c6 → PUBLISHED
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mPUB-01: a reply lost after the upload completed is reconciled through the session status, not re-uploaded
+[22m[39m[integrations] publish.upload ee3ebd49-fa83-43a7-935a-aa28fcd2cffc → PLATFORM_PROCESSING
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mPUB-01: a reply lost after the upload completed is reconciled through the session status, not re-uploaded
+[22m[39m[integrations] publish.upload ee3ebd49-fa83-43a7-935a-aa28fcd2cffc → PUBLISHED
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mPUB-01: when the provider can no longer tell, the task becomes UNKNOWN_EXTERNAL_RESULT for a person to resolve
+[22m[39m[integrations] publish.upload b6d64d82-d40b-49b9-9406-d99670038c6e → RETRY_WAIT
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mPUB-01: when the provider can no longer tell, the task becomes UNKNOWN_EXTERNAL_RESULT for a person to resolve
+[22m[39m[integrations] publish.upload b6d64d82-d40b-49b9-9406-d99670038c6e → UNKNOWN_EXTERNAL_RESULT
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mPUB-01: when the provider can no longer tell, the task becomes UNKNOWN_EXTERNAL_RESULT for a person to resolve
+[22m[39m[integrations] publish.upload 57b4a975-a70b-42ac-bd09-ab1344863e1b → PLATFORM_PROCESSING
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mPUB-01: when the provider can no longer tell, the task becomes UNKNOWN_EXTERNAL_RESULT for a person to resolve
+[22m[39m[integrations] publish.upload 57b4a975-a70b-42ac-bd09-ab1344863e1b → PUBLISHED
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2ma revoked grant moves the account to needs_reauth and the task to NEEDS_REAUTH; reconnect + retry resumes
+[22m[39m[integrations] publish.upload 90d3ca84-cbc7-4550-a504-452389de9e8f → NEEDS_REAUTH
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2ma revoked grant moves the account to needs_reauth and the task to NEEDS_REAUTH; reconnect + retry resumes
+[22m[39m[integrations] publish.upload d2a0a89e-7f48-4a58-8a80-f7d46b2e704a → PLATFORM_PROCESSING
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2ma revoked grant moves the account to needs_reauth and the task to NEEDS_REAUTH; reconnect + retry resumes
+[22m[39m[integrations] publish.upload d2a0a89e-7f48-4a58-8a80-f7d46b2e704a → PUBLISHED
+
+ [32m✓[39m test/integration/m7.test.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 2988[2mms[22m[39m
+   [33m[2m✓[22m[39m M7 billing (Stripe test mode, fake provider)[2m > [22mcheckout grants nothing; reconciled provider state grants entitlements and units exactly once per invoice [33m 481[2mms[22m[39m
+   [33m[2m✓[22m[39m M7 publishing state machine (fake provider)[2m > [22mdraft → approved → scheduled → uploading → processing → published, with approval rights and DST validation [33m 342[2mms[22m[39m
+ [32m✓[39m test/integration/apikeys.test.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 2827[2mms[22m[39m
+   [33m[2m✓[22m[39m API keys[2m > [22monly admins manage keys, and keys cannot manage keys or reach account, member, billing or publishing routes [33m 466[2mms[22m[39m
+ [32m✓[39m test/integration/ops.test.ts [2m([22m[2m2 tests[22m[2m)[22m[33m 1783[2mms[22m[39m
+   [33m[2m✓[22m[39m GET /metrics[2m > [22mis open locally, disabled in production without a token, and needs the exact bearer token when one is set [33m 794[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m4 passed[39m[22m[90m (4)[39m
+[2m      Tests [22m [1m[32m49 passed[39m[22m[90m (49)[39m
+[2m   Start at [22m 15:24:19
+[2m   Duration [22m 22.31s[2m (transform 810ms, setup 0ms, collect 4.81s, tests 14.83s, environment 2ms, prepare 984ms)[22m
+
+..........................                                               [100%]
+26 passed in 123.44s (0:02:03)

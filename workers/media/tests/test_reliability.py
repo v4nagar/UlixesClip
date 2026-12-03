@@ -224,3 +224,23 @@ def test_sweeper_finishes_stuck_cancel_and_runs_once_at_a_time(db, dbcfg, media_
         other.close()
     counts = sweep(dbcfg, db, grace_s=0)
     assert counts["stuck_cancels_finished"] == 1 and project(db, org, pid)["state"] == "CANCELED"
+
+
+def test_sweeper_trims_developer_api_logs_after_30_days(db, dbcfg):
+    org = db.execute("INSERT INTO organizations (name) VALUES ('keys') RETURNING id").fetchone()["id"]
+    user = db.execute("INSERT INTO users (email, password_hash, display_name) VALUES (%s, 'x', 'k') RETURNING id",
+                      (f"sweep-{uuid.uuid4()}@example.test",)).fetchone()["id"]
+    key = db.execute("""INSERT INTO api_keys (organization_id, name, prefix, secret_hash, scope, created_by)
+                        VALUES (%s, 'k', %s, %s, 'read', %s) RETURNING id""",
+                     (org, uuid.uuid4().hex[:12], "0" * 64, user)).fetchone()["id"]
+    for age in ("31 days", "29 days", "1 minute"):
+        db.execute(f"""INSERT INTO api_key_requests (organization_id, key_id, request_id, method, route, status, duration_ms, occurred_at)
+                       VALUES (%s, %s, 'r', 'GET', '/v1/projects', 200, 1, now() - interval '{age}')""", (org, key))
+    for age in ("2 hours", "0 minutes"):
+        db.execute(f"""INSERT INTO api_key_usage (organization_id, key_id, window_start, requests)
+                       VALUES (%s, %s, date_trunc('minute', now() - interval '{age}'), 5)""", (org, key))
+    counts = sweep(dbcfg, db, grace_s=3600)
+    left = db.execute("SELECT count(*) AS n FROM api_key_requests WHERE key_id = %s", (key,)).fetchone()["n"]
+    windows = db.execute("SELECT count(*) AS n FROM api_key_usage WHERE key_id = %s", (key,)).fetchone()["n"]
+    assert left == 2 and windows == 1
+    assert counts["api_key_requests_trimmed"] >= 1 and counts["api_key_usage_windows_trimmed"] >= 1

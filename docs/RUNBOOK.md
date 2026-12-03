@@ -246,6 +246,26 @@ and answers 404 when no token is configured. The web app does not proxy it.
 `pnpm preflight [--production]` is the companion check for configuration; run it before every deployment
 (docs/DEPLOYMENT.md).
 
+## An API key leaked or misbehaves
+
+A workspace admin revokes it in Settings → API keys (takes effect on the next request), then creates a replacement.
+To see what a key did, open **Requests** next to it: every request made with the key in the last 30 days, with route
+pattern, status and error code.
+
+As an operator, without the UI:
+
+```powershell
+pnpm db:sql "SELECT organization_id, name, prefix, scope, last_used_at FROM api_keys WHERE revoked_at IS NULL ORDER BY last_used_at DESC NULLS LAST"
+```
+
+```powershell
+pnpm db:sql "UPDATE api_keys SET revoked_at = now() WHERE prefix = '<the 12 characters after ulx_>'"
+```
+
+A key that keeps hitting its quota shows `429 api_key.rate_limited` in its log. Raise the limit only by creating a new
+key with a higher one. A key whose creator left the workspace answers `401 api_key.invalid` by design: its owner
+should create a new key. Keys found in a repository are blocked by `pnpm secrets:scan`; revoke any that got out anyway.
+
 ## Testing failure handling yourself
 
 The worker exits abruptly (exit code 137, like a kill) at a named point when `ULIXES_FAULT` is set:

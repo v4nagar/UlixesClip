@@ -296,3 +296,18 @@ falling back to local storage.
 **D-002 revisited.** The Postgres job queue stays: it met JOB-01 and the M8 capacity runs; Temporal would add an operated
 service without fixing a measured problem. Local storage stays until a hosted deployment needs more than one machine;
 that is the first change Level B hosting requires (an S3 driver behind the existing interface).
+
+## D-041 — M9 starts with the Developer API (2026-12-03)
+**Context.** Spec §13 lists eleven advanced modules, to be built one at a time. Most need evidence this project cannot
+produce yet: human reviewers (highlight reels, audio cleanup, dubbing), a model key (AI edit assistant), real editor
+installs (editorial export) or licensed media (B-roll, tracking fixtures). The Developer API's required evidence
+(authorization, rate and idempotency tests) can be produced completely here, and outbound webhooks build on it.
+**Decision.** Workspace API keys `ulx_<prefix>_<secret>`: prefix stored for lookup, only sha256(secret) stored (the
+secret has 256 bits of entropy, so a slow hash adds nothing). A key acts for the member who created it with
+min(creator's current role, scope role); `read` = viewer, `write` = editor; admin and owner actions are never reachable.
+Keys reach only an allowlist of route patterns (uploads, assets, projects, clips, exports, jobs, recipes, brand kits,
+usage), so new routes are closed to keys by default. Bearer requests ignore cookies and skip the CSRF check (no ambient
+authority). Quotas are fixed one-minute windows in Postgres (shared across API processes). Every authenticated key
+request is logged with the route pattern, status and error code only, kept 30 days.
+**Consequences.** One idempotency namespace per (workspace, creator), shared by that member's keys and session. No
+per-endpoint scopes or third-party OAuth apps. Outbound webhooks are the next module.

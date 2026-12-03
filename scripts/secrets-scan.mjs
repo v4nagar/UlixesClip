@@ -17,6 +17,7 @@ const PATTERNS = [
   ["Anthropic API key", /\bsk-ant-[0-9A-Za-z_-]{20,}/g],
   ["AWS access key id", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g],
   ["GitHub token", /\bgh[pousr]_[0-9A-Za-z]{36,}\b/g],
+  ["UlixesClip API key", /\bulx_[a-z0-9]{12}_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g],
   ["Private key", /-----BEGIN (?:RSA |EC |OPENSSH |DSA |)PRIVATE KEY-----/g],
 ];
 const ENV_SECRET = /^\s*(AUTH_SECRET|TOKEN_ENCRYPTION_KEY|STRIPE_SECRET_KEY|STRIPE_WEBHOOK_SECRET|GOOGLE_CLIENT_SECRET|ANTHROPIC_API_KEY|METRICS_TOKEN|DEV_PG_PASSWORD)\s*=\s*(\S+)/;

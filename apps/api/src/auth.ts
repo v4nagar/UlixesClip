@@ -4,6 +4,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Sql } from "postgres";
 import type { Config } from "./config.js";
 import { AppError, forbidden, unauthenticated } from "./errors.js";
+import { bearer, SCOPE_ROLE } from "./apikeys.js";
 
 const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, keylen: number, opts: object) => Promise<Buffer>;
 const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 32 };
@@ -64,7 +65,7 @@ export async function destroySession(sql: Sql, req: FastifyRequest, reply: Fasti
 export function sessionResolver(sql: Sql) {
   return async (req: FastifyRequest) => {
     const token = req.cookies[SESSION_COOKIE];
-    if (!token) return;
+    if (!token || (req.url.startsWith("/v1/") && bearer(req) !== null)) return; // a Bearer key always wins over a cookie
     const [row] = await sql<{ id: string; email: string; display_name: string }[]>`
       SELECT u.id, u.email, u.display_name FROM sessions s JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ${sha256(token)} AND s.revoked_at IS NULL AND s.expires_at > now()`;
@@ -81,6 +82,9 @@ export function csrfGuard(cfg: Config) {
     if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
     if (req.url.startsWith("/storage/")) return; // signed-URL routes authenticate by signature, not cookie
     if (req.url.startsWith("/v1/webhooks/")) return; // provider webhooks authenticate by signature (no cookie)
+    // Bearer API keys carry no ambient authority (a browser never attaches them cross-site), and a Bearer request
+    // ignores cookies entirely, so it cannot be used to ride a session.
+    if (bearer(req) !== null) return;
     if (req.headers[CSRF_HEADER] !== "1") throw new AppError(403, "auth.csrf", "Missing CSRF header.");
     const origin = req.headers.origin;
     if (origin && origin !== cfg.appOrigin) throw new AppError(403, "auth.csrf", "Cross-origin request rejected.");
@@ -94,6 +98,7 @@ export interface RouteAccess {
 }
 
 export async function requireUser(req: FastifyRequest): Promise<void> {
+  if (req.apiKey) throw new AppError(403, "api_key.route_not_allowed", "API keys cannot call this endpoint; sign in instead.");
   if (!req.user) throw unauthenticated();
 }
 
@@ -105,12 +110,28 @@ export async function requireUser(req: FastifyRequest): Promise<void> {
 export function requireOrg(sql: Sql, minRole: Role = "viewer") {
   const guard = async (req: FastifyRequest): Promise<void> => {
     if (!req.user) throw unauthenticated();
-    const orgId = req.headers[ORG_HEADER];
+    const key = req.apiKey;
+    // A key is bound to its workspace; the header is optional for keys but must match when sent.
+    const orgId = key ? (req.headers[ORG_HEADER] ?? key.orgId) : req.headers[ORG_HEADER];
     if (typeof orgId !== "string" || !/^[0-9a-f-]{36}$/i.test(orgId)) {
       throw new AppError(400, "org.missing", `Select a workspace (${ORG_HEADER} header).`);
     }
+    if (key && orgId !== key.orgId) throw new AppError(404, "org.not_found", "Workspace not found.");
     const [m] = await sql<{ role: Role; can_publish: boolean }[]>`SELECT role, can_publish FROM memberships WHERE organization_id = ${orgId} AND user_id = ${req.user.id}`;
-    if (!m) throw new AppError(404, "org.not_found", "Workspace not found.");
+    if (!m) {
+      // The member who created this key left the workspace: the key stops working with them.
+      if (key) throw new AppError(401, "api_key.invalid", "The API key is invalid, expired or revoked.");
+      throw new AppError(404, "org.not_found", "Workspace not found.");
+    }
+    if (key) {
+      const role = RANK[m.role] < RANK[SCOPE_ROLE[key.scope]] ? m.role : SCOPE_ROLE[key.scope];
+      if (RANK[role] < RANK[minRole])
+        throw RANK[SCOPE_ROLE[key.scope]] < RANK[minRole]
+          ? new AppError(403, "api_key.insufficient_scope", `This key's scope (${key.scope}) does not allow this action.`)
+          : forbidden("The member who created this key no longer has a role that allows this action.");
+      req.membership = { orgId, role, canPublish: false };
+      return;
+    }
     if (RANK[m.role] < RANK[minRole]) throw forbidden();
     // Publishing: owners/admins always; editors only when separately granted (spec §11).
     req.membership = { orgId, role: m.role, canPublish: RANK[m.role] >= RANK.admin || (m.role === "editor" && m.can_publish) };
