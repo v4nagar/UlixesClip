@@ -115,6 +115,47 @@ A reservation should never stay `reserved` once its project has finished. The sw
 pnpm db:sql "SELECT r.id, r.state, p.state AS project FROM credit_reservations r JOIN projects p ON p.id = r.resource_id WHERE r.state = 'reserved'"
 ```
 
+## Billing looks wrong (plan or units)
+
+Plans come only from Stripe's state. First re-read every customer from Stripe (safe to run any time; it changes nothing that is
+already right):
+
+```powershell
+pnpm billing:reconcile
+```
+
+Then compare with what Stripe says (dashboard, test mode) and what was received:
+
+```powershell
+pnpm db:sql "SELECT provider, event_id, event_type, status, attempts, error, received_at FROM webhook_receipts ORDER BY received_at DESC LIMIT 20"
+```
+
+- `failed` receipts are retried by the integrations worker and by Stripe's redelivery; the `error` column says why.
+- No receipts at all: the webhook is not reaching the API (is `stripe listen` running, is `STRIPE_WEBHOOK_SECRET` the one it
+  printed?). Signature failures answer 400 and are logged by the API, not stored.
+- Units are granted once per paid invoice (`credit_grants.source_event_id = 'stripe:invoice:<id>'`); a missing grant for a paid
+  invoice is fixed by redelivering `invoice.paid` from the Stripe dashboard. Never grant by hand for a paid invoice: the
+  automatic grant would arrive later as well.
+
+## A YouTube post needs attention
+
+| State | Meaning | What to do |
+|---|---|---|
+| NEEDS_REAUTH | Google refused the stored grant (revoked, password change, expired testing-mode consent) | Publishing → Reconnect, then Retry now |
+| RETRY_WAIT | Temporary failure (network, 5xx); retries with backoff | Usually nothing. If YouTube is down, wait; the session is resumed, not restarted |
+| UNKNOWN_EXTERNAL_RESULT | The whole file was sent but YouTube can no longer say what happened | Check the channel in YouTube Studio. Found it → *Resolve → It's there* with the link; not there → *It's not there* (back to Approved). Never re-upload blindly |
+| PLATFORM_PROCESSING for > 1 h | YouTube is still processing; polling stopped after ~1 h | *Check again* |
+| FAILED | YouTube rejected the video or the request (see the message) | Fix the cause; *Retry now* |
+
+The integrations worker must be running (`pnpm dev:integrations`) for anything to upload. Its jobs are visible with:
+
+```powershell
+pnpm db:sql "SELECT j.state, j.attempt, j.stage, j.run_after, j.error->>'code' AS error, t.state AS post FROM jobs j JOIN publish_tasks t ON t.id = j.resource_id WHERE j.type = 'publish.upload' ORDER BY j.created_at DESC LIMIT 20"
+```
+
+Losing or changing `TOKEN_ENCRYPTION_KEY` makes every stored token unreadable: the accounts move to needs-reconnect on their next
+use. Revoke old grants at https://myaccount.google.com/permissions if the key leaked.
+
 ## Back up and restore (local)
 
 The whole local state is the `.data` directory: `postgres/` (database cluster) and `objects/` (media). Both must come from

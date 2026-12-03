@@ -36,10 +36,10 @@ def run_one(cfg: Config, conn, types: list[str]) -> bool:
     return True
 
 
-def recover(cfg: Config, conn) -> None:
+def recover(cfg: Config, conn, types: list[str] | None = None) -> None:
     """Requeue jobs whose worker died; for jobs that ran out of attempts that way, settle their resource
     (e.g. mark the project FAILED) exactly as an in-process final failure would, so nothing stays stuck."""
-    for job in recover_stale(conn, cfg.stale_after_seconds):
+    for job in recover_stale(conn, cfg.stale_after_seconds, types):
         log.warning("job %s %s lost its worker on the final attempt", job.type, job.id)
         if job.type in FINAL_FAILURE:
             try:
@@ -74,7 +74,7 @@ def main() -> None:
     log.info("worker %s handling %s (storage %s)", WORKER_ID, types, cfg.storage_dir)
     last_sweep = 0.0
     while not stopping:
-        recover(cfg, conn)
+        recover(cfg, conn, types)
         if args.sweep_every and time.monotonic() - last_sweep >= args.sweep_every:
             last_sweep = time.monotonic()
             try:

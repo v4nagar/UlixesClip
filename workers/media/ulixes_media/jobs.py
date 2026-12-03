@@ -42,7 +42,7 @@ def emit(cur: psycopg.Cursor, org_id: str, topic: str, resource_type: str, resou
     )
 
 
-def recover_stale(conn: psycopg.Connection, stale_after_seconds: int) -> list[Job]:
+def recover_stale(conn: psycopg.Connection, stale_after_seconds: int, types: list[str] | None = None) -> list[Job]:
     """Running jobs whose worker stopped heartbeating go back to the queue (or fail when out of attempts).
     Returns the jobs that FAILED this way so the caller can run their type's final-failure handler."""
     with conn.transaction(), conn.cursor() as cur:
@@ -54,9 +54,10 @@ def recover_stale(conn: psycopg.Connection, stale_after_seconds: int) -> list[Jo
               finished_at = CASE WHEN attempt >= max_attempts THEN now() END,
               locked_by = NULL, updated_at = now(), run_after = now()
             WHERE state = 'RUNNING' AND heartbeat_at < now() - make_interval(secs => %s)
+              AND (%s::text[] IS NULL OR type = ANY(%s::text[]))  -- other job types belong to other workers (M7 integrations worker)
             RETURNING organization_id, id, state, type, resource_id, attempt, max_attempts, input
             """,
-            (stale_after_seconds,),
+            (stale_after_seconds, types, types),
         )
         rows = cur.fetchall()
         for r in rows:
@@ -79,7 +80,9 @@ def claim(conn: psycopg.Connection, types: list[str]) -> Job | None:
               WHERE state IN ('QUEUED','RETRY_WAIT') AND run_after <= now() AND type = ANY(%s)
                 AND (type <> 'project.analyze' OR (
                   SELECT count(*) FROM jobs r WHERE r.organization_id = jobs.organization_id
-                    AND r.type = 'project.analyze' AND r.state = 'RUNNING') < %s)
+                    AND r.type = 'project.analyze' AND r.state = 'RUNNING') < COALESCE(
+                  -- plan entitlement (reconciled from billing, M7); the env default applies to the free plan
+                  (SELECT (o.entitlements->>'analyze_concurrency')::int FROM organizations o WHERE o.id = jobs.organization_id), %s))
               ORDER BY run_after, created_at
               FOR UPDATE SKIP LOCKED LIMIT 1
             ) c

@@ -11,6 +11,7 @@ const NAV = [
   { href: "/app/projects", label: "Projects" },
   { href: "/app/create", label: "New project" },
   { href: "/app/exports", label: "Exports" },
+  { href: "/app/publishing", label: "Publishing" },
   { href: "/app/recipes", label: "Recipes" },
   { href: "/app/brand-kits", label: "Brand kits" },
   { href: "/app/settings", label: "Settings" },

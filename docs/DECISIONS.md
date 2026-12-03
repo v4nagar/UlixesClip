@@ -212,3 +212,42 @@ for an email provider.
 `organizations.settings.viewer_downloads` defaults to true, and admins can switch it off. When it is off, viewers still see
 exports but get no signed links (`download_restricted: true`), on both the clip and the workspace export lists. The settings page
 states the current policy in words. Editors and above can always download.
+
+## D-032 — Billing: Stripe test mode, provider state is the only source of entitlements (2026-12-03)
+One Stripe customer per workspace, created by the API (idempotency key `customer:<org>`) before Checkout, so every later event
+maps to a workspace through `billing_accounts` without trusting metadata. Returning from Checkout changes nothing. A webhook is
+verified (`Stripe-Signature`: HMAC-SHA256 over `t.rawBody`, any matching `v1`, `v0` ignored, 300 s tolerance), stored once per
+event id with a payload hash, then processed by **re-reading** the provider: subscription events re-list the customer's
+subscriptions and recompute the plan; `invoice.paid` re-retrieves the invoice and grants units only if it is `paid`, through
+`credit_grant(..., 'stripe:invoice:<id>')`, which is idempotent. Event order and duplicates therefore cannot double-grant or
+revive a canceled plan (PAY-01). A failed processing attempt marks the receipt `failed` and answers 500 so Stripe redelivers;
+the integrations worker also re-reads every customer each `BILLING_RECONCILE_MINUTES` and retries stuck receipts. Granted
+units expire at period end + `BILLING_GRACE_DAYS` and survive cancellation. Live keys are refused unless production and
+`BILLING_ALLOW_LIVE=1`; live-mode events are ignored. The API version is pinned (`Stripe-Version`). Invoice→subscription
+fields were not relied on because their shape changed across API versions.
+
+## D-033 — Publishing: YouTube only, approval first, no blind retries (2026-12-03)
+YouTube is the one connector (spec §12 asks for one). OAuth is the authorization-code flow with PKCE S256, `access_type=offline`
+and `prompt=consent`; scopes are `youtube.upload` + `youtube.readonly`. The `state` is single-use, expires in 10 minutes and is
+bound to the user who started it. Tokens are sealed with AES-256-GCM (`TOKEN_ENCRYPTION_KEY`, key id stored) with associated
+data naming the row, so a copied ciphertext does not open elsewhere; they are never returned by the API. Disconnect revokes at
+Google and moves pending posts to NEEDS_REAUTH. A post is created from a READY export (exact revision) as DRAFT and must be
+approved by an owner/admin or an editor with `can_publish` before it can be scheduled. Scheduling takes a wall-clock time and
+an IANA zone; a time skipped by DST is rejected and a repeated one requires choosing earlier/later. Upload uses the resumable
+protocol: the session URI is sealed and stored before any byte is sent, `final_chunk_sent` is set before the last chunk, and
+every attempt first asks YouTube for the session's status. A lost reply is therefore reconciled (the video id comes back from
+the status check) instead of re-uploaded. If the last chunk went out and YouTube can no longer answer (session expired), the
+post becomes UNKNOWN_EXTERNAL_RESULT and a person resolves it (video id → verified with `videos.list`, or "not published" →
+back to APPROVED); such a post cannot be canceled. Processing is polled with `videos.list` until processed/failed/rejected.
+
+## D-034 — A separate Node integrations worker holds provider secrets (2026-12-03)
+`publish.upload` jobs run in `pnpm dev:integrations` (TypeScript, same Postgres queue rules: SKIP LOCKED, heartbeat, bounded
+backoff, stale recovery scoped to its own job types). The Python media worker never sees OAuth tokens or the token key, and the
+API process never uploads. The same process runs billing reconciliation. Python stale recovery is now scoped to media job types.
+
+## D-035 — Entitlements are denormalised onto the workspace (2026-12-03)
+`organizations.entitlement_plan`, `entitlements` (jsonb) and `entitlement_version` are written only by billing reconciliation and
+bumped only when the plan actually changes. Project creation rejects an interval longer than the plan allows
+(403 `entitlement.source_too_long`); the media worker's job claim reads `analyze_concurrency` from the workspace (falling back
+to `ANALYZE_CONCURRENCY_PER_ORG`). Free: 30 min per project, 2 analyses at once, starter units only. Creator: 120 min, 4 at once,
+300 units per paid period.

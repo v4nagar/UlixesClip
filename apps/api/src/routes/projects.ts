@@ -3,6 +3,7 @@ import type { Sql } from "postgres";
 import type { Deps } from "../app.js";
 import { requireOrg } from "../auth.js";
 import { chargeUnits } from "../credits.js";
+import { currentEntitlements } from "../integrations/billing.js";
 import { AppError, conflict, invalid, notFound } from "../errors.js";
 import { cancelPendingClipJobs, cancelPendingJobs, emit, enqueueJob } from "../events.js";
 import { idempotencyKey, withIdempotency } from "../idempotency.js";
@@ -122,6 +123,13 @@ export async function projectRoutes(app: FastifyInstance, { sql, cfg, storage }:
           if (end <= start || end > a.duration_us)
             throw invalid("project.interval", "Selected range must be inside the video and have positive length.", { duration_us: a.duration_us });
           if (end - start > cfg.limits.maxSourceDurationUs) throw invalid("project.too_long", "Selected range exceeds the maximum processing duration.");
+          // Plan entitlement (spec §11, M7): reconciled from the billing provider; 403 for a known entitlement restriction.
+          const ent = await currentEntitlements(tx, cfg, orgId);
+          if (end - start > ent.max_source_minutes * 60_000_000)
+            throw new AppError(403, "entitlement.source_too_long", `Your plan processes up to ${ent.max_source_minutes} minutes per project. Select a shorter part or upgrade.`, {
+              plan: ent.plan,
+              max_source_minutes: ent.max_source_minutes,
+            });
           // Saved presets are referenced by exact version and copied into the project (snapshot), so changing or
           // archiving them later never alters this project. Archived presets cannot start new projects.
           let params = b.recipe as Record<string, unknown> | undefined;

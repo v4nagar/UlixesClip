@@ -1,0 +1,90 @@
+
+> ulixesclip@ check D:\UlixesClip
+> pnpm gen && pnpm build && pnpm typecheck && pnpm test && pnpm test:py
+
+
+> ulixesclip@ gen D:\UlixesClip
+> pnpm --filter @ulixes/contracts gen
+
+
+> @ulixes/contracts@0.1.0 gen D:\UlixesClip\packages\contracts
+> node scripts/gen-types.mjs
+
+generated src/generated/composition.ts
+generated src/generated/transcript.ts
+generated src/generated/edit-operation.ts
+generated src/generated/api-error.ts
+
+> ulixesclip@ build D:\UlixesClip
+> pnpm -r --filter !@ulixes/web build
+
+Scope: 4 of 6 workspace projects
+packages/contracts build$ tsc -p tsconfig.json
+packages/db build$ tsc -p tsconfig.json
+packages/contracts build: Done
+packages/db build: Done
+packages/timeline build$ tsc -p tsconfig.json
+packages/timeline build: Done
+apps/api build$ tsc -p tsconfig.json
+apps/api build: Done
+
+> ulixesclip@ typecheck D:\UlixesClip
+> pnpm -r typecheck
+
+Scope: 5 of 6 workspace projects
+apps/web typecheck$ tsc --noEmit
+packages/contracts typecheck$ tsc -p tsconfig.json --noEmit
+packages/db typecheck$ tsc -p tsconfig.json --noEmit
+packages/contracts typecheck: Done
+packages/db typecheck: Done
+apps/web typecheck: Done
+packages/timeline typecheck$ tsc -p tsconfig.json --noEmit
+packages/timeline typecheck: Done
+apps/api typecheck$ tsc -p tsconfig.json --noEmit
+apps/api typecheck: Done
+
+> ulixesclip@ test D:\UlixesClip
+> pnpm -r test
+
+Scope: 5 of 6 workspace projects
+packages/contracts test$ vitest run
+packages/db test$ vitest run test/unit
+packages/db test: [1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mD:/UlixesClip/packages/db[39m
+packages/contracts test: [1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mD:/UlixesClip/packages/contracts[39m
+packages/db test:  [32m✓[39m test/unit/migrations.test.ts [2m([22m[2m1 test[22m[2m)[22m[32m 13[2mms[22m[39m
+packages/db test: [2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+packages/db test: [2m      Tests [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+packages/db test: [2m   Start at [22m 13:04:18
+packages/db test: [2m   Duration [22m 1.38s[2m (transform 182ms, setup 0ms, collect 203ms, tests 13ms, environment 0ms, prepare 431ms)[22m
+packages/db test: Done
+packages/contracts test:  [32m✓[39m test/schemas.test.ts [2m([22m[2m27 tests[22m[2m)[22m[32m 18[2mms[22m[39m
+packages/contracts test: [2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+packages/contracts test: [2m      Tests [22m [1m[32m27 passed[39m[22m[90m (27)[39m
+packages/contracts test: [2m   Start at [22m 13:04:18
+packages/contracts test: [2m   Duration [22m 1.82s[2m (transform 170ms, setup 0ms, collect 611ms, tests 18ms, environment 0ms, prepare 466ms)[22m
+packages/contracts test: Done
+packages/timeline test$ vitest run
+packages/timeline test: [1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mD:/UlixesClip/packages/timeline[39m
+packages/timeline test:  [32m✓[39m test/operations.test.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+packages/timeline test:  [32m✓[39m test/history.test.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+packages/timeline test:  [32m✓[39m test/vectors.test.ts [2m([22m[2m60 tests[22m[2m)[22m[32m 49[2mms[22m[39m
+packages/timeline test: [2m Test Files [22m [1m[32m3 passed[39m[22m[90m (3)[39m
+packages/timeline test: [2m      Tests [22m [1m[32m75 passed[39m[22m[90m (75)[39m
+packages/timeline test: [2m   Start at [22m 13:04:21
+packages/timeline test: [2m   Duration [22m 1.55s[2m (transform 305ms, setup 0ms, collect 2.00s, tests 85ms, environment 1ms, prepare 965ms)[22m
+packages/timeline test: Done
+apps/api test$ vitest run test/unit
+apps/api test: [1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mD:/UlixesClip/apps/api[39m
+apps/api test:  [32m✓[39m test/unit/config.test.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+apps/api test:  [32m✓[39m test/unit/integrations.test.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 73[2mms[22m[39m
+apps/api test: [2m Test Files [22m [1m[32m2 passed[39m[22m[90m (2)[39m
+apps/api test: [2m      Tests [22m [1m[32m15 passed[39m[22m[90m (15)[39m
+apps/api test: [2m   Start at [22m 13:04:24
+apps/api test: [2m   Duration [22m 1.09s[2m (transform 320ms, setup 0ms, collect 481ms, tests 88ms, environment 2ms, prepare 597ms)[22m
+apps/api test: Done
+
+> ulixesclip@ test:py D:\UlixesClip
+> node scripts/run-py.mjs -m pytest workers/media/tests -q -rs --ignore=workers/media/tests/test_probe_job.py --ignore=workers/media/tests/test_analyze_job.py --ignore=workers/media/tests/test_reliability.py
+
+......................................................................   [100%]
+70 passed in 43.68s

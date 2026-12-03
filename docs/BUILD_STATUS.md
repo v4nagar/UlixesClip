@@ -13,7 +13,8 @@ Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last upd
 | M4 Reversible editor | verified | Gate met: live journey correction → cut → reorder → crop → undo ×2 → redo → reload → preview of the latest revision → export of that revision while another edit lands; the downloaded MP4/SRT match the exported revision. Concurrent edits on one base: one saved, one 409 (API test, live script, browser). |
 | M5 Core reliability and local release | verified | Gate met: a fresh clone installed, migrated and passed `pnpm check` + `pnpm test:db` by following the README alone (one defect found and fixed: paths with spaces). The real-media browser journey passed steps 1–9 on the TTS fixture; human speech remains unverified. Crash, retry, cancel, delete, retention and tenant tests run against a real worker process and real Postgres. External integrations are labelled in the README (model curation, S3, email: not run). |
 | M6 Workspace product features | verified | Gate met: two workspaces operate independently (API test over presets, members, balances, exports); editing a Recipe or Brand Kit never changes existing projects, clips or exports (project snapshot + exact version reference; verified in API tests and live in the browser); concurrent accounting tests pass (10 parallel creates against 3 units → exactly 3). Recipes, Brand Kits (caption style), owner/admin/editor/viewer members, viewer-download policy, usage page and transactional credit reservations are live. Collections were not needed and were not built. |
-| M7–M8 | not_started | |
+| M7 Commercial integrations | blocked_external | Implemented and tested against local fakes of the documented Stripe and Google/YouTube APIs: signed, idempotent, reorder-safe webhooks with reconciliation (PAY-01), entitlements enforced at project creation and in the worker's job claim, YouTube OAuth + PKCE with sealed tokens and revocation, approval → schedule (time zones, DST) → resumable upload → processing → published, lost-reply reconciliation and UNKNOWN_EXTERNAL_RESULT (PUB-01). **The gate needs real sandbox evidence, which needs credentials the owner has not provided yet** (itemised under External integrations). Nothing was simulated as a sandbox success. |
+| M8 | not_started | |
 
 ## Environment
 Windows 10, i5-6300U 4 threads, 16 GB RAM, no GPU. Node 24.22.1, pnpm 10.34.3, Python 3.13.7,
@@ -47,6 +48,8 @@ See [DECISIONS.md](DECISIONS.md) D-002.
 | API integration (M6): Recipes/Brand Kits versions, CAS conflict, archive, snapshot unchanged after edits; members (admin vs owner, last owner), viewer-download policy on clip and workspace export lists; credits (settle/release/replay one ledger entry each, 10 concurrent creates vs 3 units → exactly 3, earliest-expiry first, expired grants attributable); gate: two workspaces operate independently | `pnpm test:db` | 8 new, 29 API total |
 | Worker (M6): `initial_composition` applies a Brand Kit snapshot (style + captions on/off) and keeps defaults without one | `pnpm check` (test:py) | 1 new, 70 total |
 | Typecheck all packages incl. web; production web build | `pnpm check`, `pnpm build:web` | clean |
+| API integration (M7, fake Stripe + fake Google/YouTube over HTTP): webhook signatures, PAY-01, checkout grants nothing, entitlements, provider failure + redelivery; OAuth state single-use and user-bound, sealed tokens bound to their row, revoke on disconnect; publish state machine with approval rights and DST; PUB-01 lost reply and unknown result; revoked grant → NEEDS_REAUTH → reconnect + retry | `pnpm test:db` | 8 new, 37 API total |
+| API unit (M7): Stripe signature (tolerance both ways, several v1, v0 ignored), DST conversion (gap, overlap, fold), token sealing AAD/key binding, live-key refusal | `pnpm check` | 9 new |
 
 ## Live stack evidence (2026-12-03)
 
@@ -137,6 +140,8 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 | AI-01 | verified (baseline) / in_progress (model) | injection sentence in the fixture stays transcript text: baseline has no privileged actions; model-v1 sends the transcript inside delimited tags with a data-only instruction (asserted); untested against a live model (no key) |
 | CLIP-01 | verified | model-v1 output with unknown, reversed or out-of-range sentence IDs is rejected, one repair round, remaining invalid items dropped, API failure → baseline fallback with a recorded note |
 | URL-01 | not_started | URL import intentionally not built (spec §7: local uploads first) |
+| PAY-01 | verified locally (fake provider) / sandbox pending | Duplicated, redelivered and reordered webhooks against a fake Stripe: one grant per paid invoice, an unpaid invoice grants nothing, a late "active" event cannot revive a canceled subscription, `entitlement_version` moves free → creator → free only; wrong/stale signatures rejected; a failed processing attempt is reprocessed on redelivery. Needs the Stripe test-mode run |
+| PUB-01 | verified locally (fake provider) / sandbox pending | Fake YouTube drops the reply after storing the final chunk: the next status check returns the video, exactly one video exists; when status checks fail and the session then expires, the post becomes UNKNOWN_EXTERNAL_RESULT, cannot be canceled, and is resolved by a person (video verified with `videos.list`). Needs a real YouTube run |
 | Others | not_started | |
 
 ### M6 live evidence (2026-12-03) — [docs/evidence/m6](evidence/m6/browser-run.md)
@@ -171,12 +176,17 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 - Login throttling is in-process memory only (single API instance).
 - No SSE; the documented polling endpoint `GET /v1/projects/:id/events` is used.
 - Credits are a local policy (`local-dev-1`): new workspaces get 120 starter units for 365 days; more units come only from `pnpm credits:grant`.
-  There is no billing, purchase or plan logic (M7).
+  Paid plans add units per paid Stripe invoice (M7, test mode only).
 - Brand Kits cover caption style only, with the one bundled font. Logos, overlays, intro/outro and custom font uploads are not built.
 - Members can be added only if they already have an account; email invitations need an email provider (not configured).
 - Collections/folders were not built; projects are a flat, searchable list per workspace.
 - A Recipe or Brand Kit is applied when a project is created (or a kit from the editor); changing the default for already-made clips is
   deliberately not possible.
+- M7 provider behaviour is proven only against local fakes written from the documentation; the real APIs may differ in details
+  the fakes do not model (rate limits, quota errors, unverified-project upload restrictions, Shorts classification).
+- YouTube: one channel per Google account connection; no thumbnail, tags, category, playlist or made-for-kids settings; videos
+  are not deleted from YouTube when a local export or post is deleted.
+- Billing: one paid plan (Creator); no proration UI, coupons, taxes or invoices page (the Stripe portal covers changes and invoices).
 - Stopping `pnpm dev:api` from some Windows shells can leave the `tsx` child running; kill it if port 4000 stays busy.
 
 ## External integrations (honest labels)
@@ -185,9 +195,12 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 | faster-whisper ASR (local) | real, verified on synthetic speech only |
 | Model-assisted curation (Claude API) | implemented, fake-client tests only; **never run live** (no API key) |
 | S3-compatible storage | settings exist; **not tested** — local filesystem driver used everywhere |
-| Credits | local policy, real and tested (reservations in Postgres); **no billing or payment provider** |
-| Email (verification, invites), billing, social publishing, URL import, SSO | **not implemented** |
+| Credits | local policy, real and tested (reservations in Postgres) |
+| Stripe billing (test mode) | implemented; tested against a local fake of the documented API only. **Blocked:** needs a Stripe test-mode secret key (`sk_test_…`), a recurring test Price id, and `stripe listen` (Stripe CLI login) for the webhook secret |
+| YouTube publishing | implemented; tested against a local fake only; **never posted to real YouTube. Blocked:** needs a Google Cloud OAuth *Web* client with YouTube Data API v3 enabled, redirect URI `http://localhost:3000/api/v1/social/youtube/callback`, the owner's Google account as a test user, and a YouTube channel on it; plus a generated `TOKEN_ENCRYPTION_KEY` |
+| Email (verification, invites), other social networks, URL import, SSO | **not implemented** |
 
 ## Next step
 Level A (local) is complete. Still wanted before relying on accuracy claims: licensed human-speech recordings (EN + HI) to close ASR-01
-and real talking-head footage for automatic framing. M6 (workspace features, local credits) is done; M7 and later are not started.
+and real talking-head footage for automatic framing. M6 (workspace features, local credits) is done. M7 is implemented and locally tested; closing its gate needs the
+Stripe test-mode and Google OAuth credentials listed above, followed by a recorded sandbox run in `docs/evidence/m7`.

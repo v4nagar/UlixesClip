@@ -44,6 +44,12 @@ export default function CreatePage() {
   const [usage, setUsage] = useState<{ available: number; estimate: { units: number } | null } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const limits = me.limits;
+  const [plan, setPlan] = useState<{ plan: string; max_source_minutes: number } | null>(null);
+  useEffect(() => {
+    api<{ entitlements: { plan: string; max_source_minutes: number } }>("GET", "/v1/billing")
+      .then((b) => setPlan(b.entitlements))
+      .catch(() => setPlan(null));
+  }, []);
 
   // Selected interval → processing-unit estimate from the API's policy (spec §11).
   const interval = (() => {
@@ -256,6 +262,12 @@ export default function CreatePage() {
           </label>
         </div>
         <BrandPicker kits={kits} value={kitId} onChange={setKitId} />
+        {plan && span && span > plan.max_source_minutes * 60_000_000 && (
+          <div className="alert bad" aria-live="polite">
+            The {plan.plan} plan processes up to {plan.max_source_minutes} minutes per project. Choose a shorter range with &ldquo;Process from/until&rdquo;
+            {plan.plan === "free" ? ", or an owner can upgrade in Settings → Billing" : ""}.
+          </div>
+        )}
         {usage?.estimate && (
           <div className={`alert ${usage.estimate.units > usage.available ? "bad" : "info"}`} aria-live="polite">
             Processing {fmtDuration(span)} uses <strong>{usage.estimate.units}</strong> unit{usage.estimate.units === 1 ? "" : "s"} of {usage.available} available.

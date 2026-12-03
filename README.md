@@ -15,7 +15,10 @@ that you can correct, trim, reorder, reframe and export — running entirely on 
 |---|---|
 | Accounts, workspaces, members and roles (owner/admin/editor/viewer), tenant isolation | Local, real (members are added by email if they already have an account) |
 | Recipes (saved settings) and Brand Kits (caption style), versioned | Local, real |
-| Processing units (credits): reserve, charge, return, expiry, usage page | Local policy, real. No billing |
+| Processing units (credits): reserve, charge, return, expiry, usage page | Local policy, real |
+| Plans and entitlements (Free / Creator: source length, analysis concurrency, units per period) | Enforced locally. Paid plans come only from reconciled Stripe state |
+| Billing: Stripe Checkout, customer portal, signed webhooks, reconciliation | Implemented and tested against a local fake of the documented API. **Stripe test-mode sandbox run pending credentials** (see BUILD_STATUS) |
+| Publishing: YouTube (OAuth + PKCE, approval, scheduling with time zones, resumable upload, unknown-result recovery) | Implemented and tested against a local fake of the documented API. **Never posted to real YouTube; sandbox run pending credentials** |
 | Resumable multipart upload, ffprobe validation, proxy + thumbnail | Local, real (FFmpeg) |
 | Speech recognition | Local, real ([faster-whisper](https://github.com/SYSTRAN/faster-whisper) on CPU; model downloaded once) |
 | Clip suggestions | Local rule-based baseline. **Model-assisted curation is implemented but was never run live** (needs `ANTHROPIC_API_KEY`, optional extra) |
@@ -23,7 +26,7 @@ that you can correct, trim, reorder, reframe and export — running entirely on 
 | Editor: word corrections, cut, trim, reorder, crop, undo/redo, conflict-safe saves | Local, real |
 | Retention, deletion, crash recovery, cleanup sweeper | Local, real |
 | Object storage | Local filesystem behind signed URLs. The S3 driver settings exist but S3/MinIO/R2 was **not tested** |
-| Email (verification, invites), billing/payments, social publishing, SSO | **Not implemented** |
+| Email (verification, invites), SSO, other social networks | **Not implemented** |
 
 ## Layout
 
@@ -107,6 +110,12 @@ pnpm dev:worker
 pnpm dev:web
 ```
 
+Only if billing or publishing is configured (below):
+
+```powershell
+pnpm dev:integrations
+```
+
 `pnpm dev:db` runs an embedded PostgreSQL 17 (data in `.data/postgres`, port 54329) and creates the `ulixes` and
 `ulixes_test` databases. The API listens on 127.0.0.1:4000 (`/health`, `/ready` with queue metrics); the browser only talks
 to http://localhost:3000, which proxies `/api`.
@@ -169,7 +178,39 @@ All settings have working local defaults in [.env.example](.env.example). The on
 | `SWEEP_INTERVAL_SECONDS` | `600` | How often the worker runs the retention/cleanup sweep (`0` disables; run `pnpm sweep` by hand instead) |
 | `MAX_SOURCE_BYTES` / `MAX_SOURCE_DURATION_US` | 5 GiB / 2 h | Upload limits |
 | `UPLOAD_PART_BYTES` | 8 MiB | Multipart part size |
+| `FREE_MAX_SOURCE_MINUTES` / `PLAN_CREATOR_*` | `30` / 300 units, 120 min, 4 | Plan limits |
+| `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` / `STRIPE_PRICE_CREATOR` | empty | Stripe **test mode** billing; live keys are refused |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `TOKEN_ENCRYPTION_KEY` | empty | YouTube publishing; tokens are encrypted with the key |
 | `STARTER_CREDIT_UNITS` / `STARTER_CREDIT_DAYS` | `120` / `365` | Processing units every new workspace gets, and how long they last. 1 unit = 1 started minute processed. `0` gives none |
+
+## Billing (Stripe test mode) — optional
+
+Without Stripe settings the app runs normally and every workspace is on the Free plan. To try billing you need a Stripe
+account in **test mode** (no real charges) and the [Stripe CLI](https://docs.stripe.com/stripe-cli):
+
+1. In the Stripe dashboard (test mode) create a product with a recurring price; copy its `price_...` id into
+   `STRIPE_PRICE_CREATOR`, and the test secret key (`sk_test_...`) into `STRIPE_SECRET_KEY` in `.env`.
+2. Forward webhooks to the local API and copy the printed `whsec_...` into `STRIPE_WEBHOOK_SECRET`:
+
+```powershell
+stripe listen --forward-to localhost:4000/v1/webhooks/stripe
+```
+
+3. Restart `pnpm dev:api`, start `pnpm dev:integrations`, then **Settings → Billing → Upgrade** as the workspace owner and
+   pay with a Stripe test card. The plan changes only after the signed webhook (or the periodic reconciliation,
+   `pnpm billing:reconcile`) confirms the subscription; units are granted once per paid invoice.
+
+## Publishing to YouTube — optional
+
+Needs a Google Cloud project with the **YouTube Data API v3** enabled and an OAuth client of type *Web application*
+whose authorized redirect URI is `http://localhost:3000/api/v1/social/youtube/callback`. While the OAuth consent screen
+is in *Testing*, add your Google account as a test user. Put the client id/secret into `GOOGLE_CLIENT_ID` /
+`GOOGLE_CLIENT_SECRET`, generate `TOKEN_ENCRYPTION_KEY` (command in `.env.example`), restart the API and run
+`pnpm dev:integrations` (it performs the uploads; the media worker never sees OAuth tokens).
+
+Then **Publishing → Connect a YouTube channel**, create a post from a finished export, approve it, and publish now or
+schedule it in any time zone. Use *Private* visibility while testing. Google may restrict uploads from unverified API
+projects; see Google's audit documentation before relying on public uploads.
 
 ## Stopping and cleaning up
 

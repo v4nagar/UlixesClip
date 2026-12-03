@@ -24,6 +24,8 @@
     "models:download": "node scripts/run-py.mjs -m ulixes_media.models download",
     "sweep": "node scripts/run-py.mjs -m ulixes_media.sweep",
     "db:sql": "pnpm --filter @ulixes/db sql",
-    "credits:grant": "pnpm --filter @ulixes/db grant"
+    "credits:grant": "pnpm --filter @ulixes/db grant",
+    "dev:integrations": "pnpm --filter @ulixes/api dev:integrations",
+    "billing:reconcile": "pnpm --filter @ulixes/api billing:reconcile"
   }
 }

@@ -555,11 +555,17 @@ describe("AUTH-01 / AUTH-02 sweep over every route", () => {
     const [job] = await sql`SELECT id FROM jobs WHERE resource_id = ${exp.id}`;
     const rec = (await owner.req("POST", "/v1/recipes", { name: "Secret recipe", params: recipe }, { "idempotency-key": key() })).json();
     const kit = (await owner.req("POST", "/v1/brand-kits", { name: "Secret kit", style: brandStyle }, { "idempotency-key": key() })).json();
+    const [acct] = await sql`INSERT INTO social_accounts (organization_id, provider, external_account_id, display_name, scopes, token_ciphertext, status)
+                             VALUES (${owner.orgId}, 'youtube', 'UCsecretchannel', 'Secret channel', ${["s"]}, 'sealed', 'connected') RETURNING id`;
+    const [task] = await sql`INSERT INTO publish_tasks (organization_id, export_id, clip_id, revision, account_id, metadata, state)
+                             VALUES (${owner.orgId}, ${exp.id}, ${clip!.id}, 1, ${acct!.id}, ${sql.json({ title: "Secret video", description: "", privacy: "private" })}, 'DRAFT') RETURNING id`;
     const ids: Record<string, string> = {
       "/v1/assets/:id": assetId, "/v1/uploads/:id": upload.id, "/v1/projects/:id": p.id, "/v1/clips/:id": clip!.id,
       "/v1/exports/:id": exp.id, "/v1/jobs/:id": job!.id, "/v1/recipes/:id": rec.id, "/v1/brand-kits/:id": kit.id,
+      "/v1/publish-tasks/:id": task!.id, "/v1/social/accounts/:id": acct!.id,
     };
-    const secrets = [assetId, upload.id, clip!.id, exp.id, rec.series_id, kit.series_id, "Secret title", "Secret explanation", "Secret recipe", "Secret kit", "storage/objects", "object_key"];
+    const secrets = [assetId, upload.id, clip!.id, exp.id, rec.series_id, kit.series_id, "Secret title", "Secret explanation", "Secret recipe", "Secret kit",
+      "Secret channel", "UCsecretchannel", "Secret video", "storage/objects", "object_key"];
     const vEmail = (viewer as unknown as { email: string }).email;
     expect((await owner.req("POST", "/v1/orgs/current/members", { email: vEmail, role: "viewer" })).statusCode).toBe(201);
     viewer.orgId = owner.orgId;
@@ -574,6 +580,8 @@ describe("AUTH-01 / AUTH-02 sweep over every route", () => {
       "POST /v1/uploads/:id/parts": { part_numbers: [1] },
       "POST /v1/recipes/:id/versions": { base_version: 1, params: recipe },
       "POST /v1/brand-kits/:id/versions": { base_version: 1, style: brandStyle },
+      "POST /v1/publish-tasks/:id/schedule": { when: "now" },
+      "POST /v1/publish-tasks/:id/resolve": { outcome: "not_published" },
     };
     const checked: string[] = [];
     for (const r of withId) {
@@ -593,6 +601,7 @@ describe("AUTH-01 / AUTH-02 sweep over every route", () => {
     // The owner's resources are untouched by all of the above.
     expect((await owner.req("GET", `/v1/clips/${clip!.id}`)).json().current_revision).toBe(1);
     expect((await owner.req("GET", `/v1/projects/${p.id}`)).statusCode).toBe(200);
+    expect((await owner.req("GET", `/v1/publish-tasks/${task!.id}`)).json().state).toBe("DRAFT");
     expect(checked).toEqual(expect.arrayContaining(["DELETE /v1/assets/:id", "POST /v1/clips/:id/operations", "GET /v1/exports/:id"]));
   });
 });

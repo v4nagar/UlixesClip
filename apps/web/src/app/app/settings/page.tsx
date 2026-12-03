@@ -16,6 +16,7 @@ interface Member {
   email: string;
   display_name: string;
   role: Role;
+  can_publish: boolean;
   created_at: string;
 }
 interface Usage {
@@ -34,15 +35,29 @@ const ROLE_HELP: Record<Role, string> = {
   viewer: "View projects and clips",
 };
 const RANK: Record<Role, number> = { viewer: 0, editor: 1, admin: 2, owner: 3 };
+interface Billing {
+  configured: boolean;
+  mode: string;
+  plans: Array<{ id: string; name: string; purchasable: boolean; period_units: number; max_source_minutes: number; analyze_concurrency: number }>;
+  free: { max_source_minutes: number; analyze_concurrency: number };
+  entitlements: { plan: string; max_source_minutes: number; analyze_concurrency: number; version: number };
+  subscriptions: Array<{ id_suffix: string; status: string; plan_id: string | null; current_period_end: string | null; cancel_at_period_end: boolean; reconciled_at: string }>;
+  has_customer: boolean;
+}
+type Tab = "workspace" | "members" | "usage" | "billing";
+const TABS: Tab[] = ["workspace", "members", "usage", "billing"];
+
 const STATE_LABEL = { reserved: "Reserved", settled: "Charged", released: "Returned" } as const;
 
 export default function SettingsPage() {
   const { me, org: sessionOrg } = useSession();
-  const [tab, setTab] = useState<"workspace" | "members" | "usage">("workspace");
+  const [tab, setTab] = useState<Tab>("workspace");
   const [org, setOrgState] = useState<Org | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    if (t && (TABS as string[]).includes(t)) setTab(t as Tab);
     api<Org>("GET", "/v1/orgs/current")
       .then(setOrgState)
       .catch((e) => setError(e instanceof ApiError ? e.message : "Failed to load workspace."));
@@ -57,8 +72,8 @@ export default function SettingsPage() {
           {sessionOrg.name} · you are {sessionOrg.role}
         </p>
       </div>
-      <div className="tabs" role="tablist" style={{ maxWidth: 460 }}>
-        {(["workspace", "members", "usage"] as const).map((t) => (
+      <div className="tabs" role="tablist" style={{ maxWidth: 560 }}>
+        {TABS.map((t) => (
           <button key={t} className="btn" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
             {t[0]!.toUpperCase() + t.slice(1)}
           </button>
@@ -68,6 +83,7 @@ export default function SettingsPage() {
       {tab === "workspace" && org && <WorkspaceTab org={org} isAdmin={isAdmin} onSaved={setOrgState} />}
       {tab === "members" && <MembersTab myId={me.user.id} myRole={sessionOrg.role} />}
       {tab === "usage" && <UsageTab />}
+      {tab === "billing" && <BillingTab isOwner={sessionOrg.role === "owner"} />}
     </div>
   );
 }
@@ -258,6 +274,17 @@ function MembersTab({ myId, myRole }: { myId: string; myRole: Role }) {
                     <div className="sub" style={{ fontSize: "0.8rem" }}>
                       {ROLE_HELP[m.role]}
                     </div>
+                    {m.role === "editor" && (
+                      <label className="row" style={{ gap: 6, fontWeight: 400, fontSize: "0.85rem", marginTop: 4 }}>
+                        <input
+                          type="checkbox"
+                          checked={m.can_publish}
+                          disabled={!canManage || busy}
+                          onChange={(e) => run(() => api("PATCH", `/v1/orgs/current/members/${m.id}`, { can_publish: e.target.checked }))}
+                        />
+                        May approve and schedule posts
+                      </label>
+                    )}
                   </td>
                   <td style={{ textAlign: "right" }}>
                     {self ? (
@@ -393,6 +420,152 @@ function UsageTab() {
           </div>
         )}
       </section>
+    </div>
+  );
+}
+
+function BillingTab({ isOwner }: { isOwner: boolean }) {
+  const [b, setB] = useState<Billing | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [checkout, setCheckout] = useState<string | null>(null);
+  const [waited, setWaited] = useState(0);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setB(await api<Billing>("GET", "/v1/billing"));
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Failed to load billing.");
+    }
+  }, []);
+  useEffect(() => {
+    setCheckout(new URLSearchParams(window.location.search).get("checkout"));
+    load();
+  }, [load]);
+
+  // Returning from Checkout proves nothing: wait for the signed webhook (or reconciliation) to change the plan.
+  const waiting = checkout === "returned" && b?.entitlements.plan === "free" && waited < 20;
+  useEffect(() => {
+    if (!waiting) return;
+    const h = setTimeout(() => (setWaited((w) => w + 1), load()), 3000);
+    return () => clearTimeout(h);
+  }, [waiting, waited, load]);
+
+  async function go(path: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api<{ url: string }>("POST", path, path.endsWith("checkout") ? { plan_id: "creator" } : undefined);
+      window.location.assign(r.url);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Billing is unavailable right now.");
+      setBusy(false);
+    }
+  }
+
+  if (error && !b) return <div className="alert bad">{error}</div>;
+  if (!b) return <p className="sub">Loading…</p>;
+  const e = b.entitlements;
+  const paid = e.plan !== "free";
+  const active = b.subscriptions.find((s) => ["active", "trialing", "past_due"].includes(s.status));
+  return (
+    <div className="stack">
+      {!b.configured && (
+        <div className="alert warn">
+          Billing is not set up in this deployment, so every workspace is on the Free plan. An operator enables Stripe test mode with STRIPE_SECRET_KEY,
+          STRIPE_WEBHOOK_SECRET and STRIPE_PRICE_CREATOR (see README).
+        </div>
+      )}
+      {checkout === "returned" && !paid && (
+        <div className="alert info" role="status">
+          {waiting
+            ? "Payment submitted. Your plan changes as soon as Stripe confirms it; this page checks every few seconds."
+            : "Stripe hasn't confirmed the payment yet. Nothing is lost: the plan updates when the confirmation arrives. Refresh later."}
+        </div>
+      )}
+      {checkout === "returned" && paid && <div className="alert info">Payment confirmed. Your workspace is on the {e.plan} plan.</div>}
+      {checkout === "canceled" && <div className="alert info">Checkout canceled. Nothing was charged.</div>}
+      {error && <div className="alert bad">{error}</div>}
+
+      <section className="card stack">
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <h2>Plan</h2>
+          {b.configured && <span className="badge">Stripe test mode</span>}
+        </div>
+        <div className="stat-grid">
+          <div className="stat">
+            <span className="sub">Current plan</span>
+            <strong style={{ textTransform: "capitalize" }}>{e.plan}</strong>
+          </div>
+          <div className="stat">
+            <span className="sub">Longest source per project</span>
+            <strong>{e.max_source_minutes} min</strong>
+          </div>
+          <div className="stat">
+            <span className="sub">Analyses at once</span>
+            <strong>{e.analyze_concurrency}</strong>
+          </div>
+        </div>
+        {active && (
+          <p className="sub" style={{ margin: 0 }}>
+            Subscription {active.status}
+            {active.current_period_end && `, ${active.cancel_at_period_end ? "ends" : "renews"} ${new Date(active.current_period_end).toLocaleDateString()}`}.
+          </p>
+        )}
+        {!isOwner && <div className="alert info">Only workspace owners can change the plan.</div>}
+        {isOwner && b.configured && (
+          <div className="row">
+            {!active &&
+              b.plans
+                .filter((p) => p.purchasable)
+                .map((p) => (
+                  <button key={p.id} className="btn primary" disabled={busy} onClick={() => go("/v1/billing/checkout")}>
+                    Upgrade to {p.name}
+                  </button>
+                ))}
+            {b.has_customer && (
+              <button className="btn" disabled={busy} onClick={() => go("/v1/billing/portal")}>
+                Manage billing in Stripe
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Plan</th>
+              <th>Units each period</th>
+              <th>Longest source</th>
+              <th>Analyses at once</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Free {e.plan === "free" && <span className="badge ok">current</span>}</td>
+              <td className="sub">starter units only</td>
+              <td>{b.free.max_source_minutes} min</td>
+              <td>{b.free.analyze_concurrency}</td>
+            </tr>
+            {b.plans.map((p) => (
+              <tr key={p.id}>
+                <td>
+                  {p.name} {e.plan === p.id && <span className="badge ok">current</span>}
+                </td>
+                <td>{p.period_units}</td>
+                <td>{p.max_source_minutes} min</td>
+                <td>{p.analyze_concurrency}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+      <p className="sub">
+        Units from a paid period are added when Stripe reports the invoice paid and stay usable until shortly after that period ends. Canceling keeps units you
+        already have.
+      </p>
     </div>
   );
 }

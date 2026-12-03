@@ -17,7 +17,7 @@ const RANK: Record<Role, number> = { viewer: 0, editor: 1, admin: 2, owner: 3 };
 declare module "fastify" {
   interface FastifyRequest {
     user?: { id: string; email: string; display_name: string };
-    membership?: { orgId: string; role: Role };
+    membership?: { orgId: string; role: Role; canPublish: boolean };
   }
 }
 
@@ -80,6 +80,7 @@ export function csrfGuard(cfg: Config) {
   return async (req: FastifyRequest) => {
     if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
     if (req.url.startsWith("/storage/")) return; // signed-URL routes authenticate by signature, not cookie
+    if (req.url.startsWith("/v1/webhooks/")) return; // provider webhooks authenticate by signature (no cookie)
     if (req.headers[CSRF_HEADER] !== "1") throw new AppError(403, "auth.csrf", "Missing CSRF header.");
     const origin = req.headers.origin;
     if (origin && origin !== cfg.appOrigin) throw new AppError(403, "auth.csrf", "Cross-origin request rejected.");
@@ -102,10 +103,11 @@ export function requireOrg(sql: Sql, minRole: Role = "viewer") {
     if (typeof orgId !== "string" || !/^[0-9a-f-]{36}$/i.test(orgId)) {
       throw new AppError(400, "org.missing", `Select a workspace (${ORG_HEADER} header).`);
     }
-    const [m] = await sql<{ role: Role }[]>`SELECT role FROM memberships WHERE organization_id = ${orgId} AND user_id = ${req.user.id}`;
+    const [m] = await sql<{ role: Role; can_publish: boolean }[]>`SELECT role, can_publish FROM memberships WHERE organization_id = ${orgId} AND user_id = ${req.user.id}`;
     if (!m) throw new AppError(404, "org.not_found", "Workspace not found.");
     if (RANK[m.role] < RANK[minRole]) throw forbidden();
-    req.membership = { orgId, role: m.role };
+    // Publishing: owners/admins always; editors only when separately granted (spec §11).
+    req.membership = { orgId, role: m.role, canPublish: RANK[m.role] >= RANK.admin || (m.role === "editor" && m.can_publish) };
   };
 }
 

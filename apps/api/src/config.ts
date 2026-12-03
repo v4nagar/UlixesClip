@@ -30,6 +30,49 @@ export interface Config {
     starterCreditUnits: number;
     starterCreditDays: number;
   };
+  /** Entitlements for a workspace without an active paid subscription. */
+  freePlan: Entitlements;
+  billing: BillingConfig;
+  google: GoogleConfig;
+  /** 32-byte AES-256-GCM key for OAuth tokens at rest (base64); null = social connections disabled. */
+  tokenKey: { id: string; key: Buffer } | null;
+}
+
+export interface Entitlements {
+  /** Longest selectable interval per project, in minutes. */
+  max_source_minutes: number;
+  /** Analyses running at once in the workspace (enforced by the worker's job claim). */
+  analyze_concurrency: number;
+  /** Units granted for each paid billing period (0 for free). */
+  period_units: number;
+}
+export interface Plan extends Entitlements {
+  id: string;
+  name: string;
+  /** Stripe test-mode Price id; plans without one are listed but cannot be bought. */
+  stripe_price_id: string | null;
+}
+export interface BillingConfig {
+  /** Stripe secret key (test mode only unless BILLING_ALLOW_LIVE=1 in production); null = billing not configured. */
+  stripeSecretKey: string | null;
+  stripeWebhookSecret: string | null;
+  stripeApiBase: string;
+  stripeApiVersion: string;
+  /** Webhook timestamp tolerance (Stripe's documented default is 5 minutes). */
+  webhookToleranceSeconds: number;
+  /** Days paid units stay usable after the billing period ends. */
+  graceDays: number;
+  plans: Plan[];
+}
+export interface GoogleConfig {
+  clientId: string | null;
+  clientSecret: string | null;
+  redirectUri: string;
+  authUrl: string;
+  tokenUrl: string;
+  revokeUrl: string;
+  youtubeApiBase: string;
+  youtubeUploadBase: string;
 }
 
 const DEV_SECRET_PLACEHOLDERS = new Set(["", "change-me-dev-only"]);
@@ -47,6 +90,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
   const storageDir = env.STORAGE_LOCAL_DIR ?? ".data/objects";
   const GiB = 1024 ** 3;
+  const live = (env.STRIPE_SECRET_KEY ?? "").startsWith("sk_live_") || (env.STRIPE_SECRET_KEY ?? "").startsWith("rk_live_");
+  if (live && !(mode === "production" && env.BILLING_ALLOW_LIVE === "1"))
+    throw new Error("STRIPE_SECRET_KEY is a live key; only test-mode keys are allowed (spec: no unapproved charges)");
+  const overrides = ["STRIPE_API_BASE", "GOOGLE_AUTH_URL", "GOOGLE_TOKEN_URL", "GOOGLE_REVOKE_URL", "YOUTUBE_API_BASE", "YOUTUBE_UPLOAD_BASE"].filter((k) => env[k]);
+  if (mode === "production" && overrides.length) throw new Error(`provider endpoint overrides are for tests only: ${overrides.join(", ")}`);
+  let tokenKey: Config["tokenKey"] = null;
+  if (env.TOKEN_ENCRYPTION_KEY) {
+    const key = Buffer.from(env.TOKEN_ENCRYPTION_KEY, "base64");
+    if (key.length !== 32) throw new Error("TOKEN_ENCRYPTION_KEY must be 32 random bytes, base64-encoded");
+    tokenKey = { id: env.TOKEN_ENCRYPTION_KEY_ID ?? "k1", key };
+  }
+  const num = (v: string | undefined, d: number) => (v === undefined || v === "" ? d : Number(v));
   return {
     env: mode,
     port: Number(env.API_PORT ?? 4000),
@@ -70,5 +125,39 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       starterCreditUnits: Math.max(0, Math.floor(Number(env.STARTER_CREDIT_UNITS ?? 120))),
       starterCreditDays: Math.max(1, Number(env.STARTER_CREDIT_DAYS ?? 365)),
     },
+    freePlan: {
+      max_source_minutes: num(env.FREE_MAX_SOURCE_MINUTES, 30),
+      analyze_concurrency: num(env.ANALYZE_CONCURRENCY_PER_ORG, 2),
+      period_units: 0,
+    },
+    billing: {
+      stripeSecretKey: env.STRIPE_SECRET_KEY || null,
+      stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET || null,
+      stripeApiBase: env.STRIPE_API_BASE ?? "https://api.stripe.com",
+      stripeApiVersion: env.STRIPE_API_VERSION ?? "2026-11-18.endive",
+      webhookToleranceSeconds: 300,
+      graceDays: num(env.BILLING_GRACE_DAYS, 3),
+      plans: [
+        {
+          id: "creator",
+          name: "Creator",
+          stripe_price_id: env.STRIPE_PRICE_CREATOR || null,
+          period_units: num(env.PLAN_CREATOR_UNITS, 300),
+          max_source_minutes: num(env.PLAN_CREATOR_MAX_SOURCE_MINUTES, 120),
+          analyze_concurrency: num(env.PLAN_CREATOR_ANALYZE_CONCURRENCY, 4),
+        },
+      ],
+    },
+    google: {
+      clientId: env.GOOGLE_CLIENT_ID || null,
+      clientSecret: env.GOOGLE_CLIENT_SECRET || null,
+      redirectUri: env.GOOGLE_REDIRECT_URI ?? `${appOrigin}/api/v1/social/youtube/callback`,
+      authUrl: env.GOOGLE_AUTH_URL ?? "https://accounts.google.com/o/oauth2/v2/auth",
+      tokenUrl: env.GOOGLE_TOKEN_URL ?? "https://oauth2.googleapis.com/token",
+      revokeUrl: env.GOOGLE_REVOKE_URL ?? "https://oauth2.googleapis.com/revoke",
+      youtubeApiBase: env.YOUTUBE_API_BASE ?? "https://www.googleapis.com/youtube/v3",
+      youtubeUploadBase: env.YOUTUBE_UPLOAD_BASE ?? "https://www.googleapis.com/upload/youtube/v3",
+    },
+    tokenKey,
   };
 }

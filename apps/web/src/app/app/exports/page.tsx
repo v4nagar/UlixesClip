@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, fmtDuration } from "@/lib/api";
-import { stateBadge } from "@/lib/session";
+import { stateBadge, useSession } from "@/lib/session";
 
 interface Dl {
   url: string;
@@ -26,6 +26,7 @@ interface Item {
 }
 
 export default function ExportsPage() {
+  const { canEdit } = useSession();
   const [items, setItems] = useState<Item[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -110,6 +111,11 @@ export default function ExportsPage() {
                           <a className="btn small" href={e.downloads.vtt.url}>
                             VTT
                           </a>
+                        )}
+                        {canEdit && e.state === "READY" && (
+                          <Link className="btn small" href={`/app/publishing?export=${e.id}`}>
+                            Publish
+                          </Link>
                         )}
                       </div>
                     ) : e.download_restricted ? (

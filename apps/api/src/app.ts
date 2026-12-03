@@ -11,6 +11,8 @@ import { authRoutes } from "./routes/auth.js";
 import { orgRoutes } from "./routes/orgs.js";
 import { clipRoutes } from "./routes/clips.js";
 import { presetRoutes } from "./routes/presets.js";
+import { billingRoutes } from "./routes/billing.js";
+import { publishingRoutes } from "./routes/publishing.js";
 import { projectRoutes } from "./routes/projects.js";
 import { storageRoutes } from "./routes/storage.js";
 import { uploadRoutes } from "./routes/uploads.js";
@@ -80,7 +82,7 @@ export async function buildApp(cfg: Config, sql: Sql, opts: { logger?: boolean }
     return reply.status(ok ? 200 : 503).send({ status: ok ? "ready" : "degraded", checks, queue });
   });
 
-  for (const r of [authRoutes, orgRoutes, uploadRoutes, projectRoutes, clipRoutes, presetRoutes, storageRoutes]) {
+  for (const r of [authRoutes, orgRoutes, uploadRoutes, projectRoutes, clipRoutes, presetRoutes, billingRoutes, publishingRoutes, storageRoutes]) {
     await app.register(async (scope) => r(scope, deps));
   }
   return app;

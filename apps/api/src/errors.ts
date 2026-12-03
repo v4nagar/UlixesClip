@@ -1,4 +1,5 @@
 import type { FastifyError, FastifyInstance } from "fastify";
+import { ProviderError } from "./integrations/stripe.js";
 
 /** Application error rendered as the spec's error shape { code, message, retryable, request_id, details }. */
 export class AppError extends Error {
@@ -23,6 +24,10 @@ export const badRequest = (code: string, message: string, details: Record<string
 
 export function registerErrorHandler(app: FastifyInstance): void {
   app.setErrorHandler((err: FastifyError | AppError, req, reply) => {
+    if (err instanceof ProviderError) {
+      // Provider failures never echo the provider's body (it can contain account details); the code says which provider.
+      return reply.status(err.status).send({ code: err.code, message: err.message, retryable: err.status >= 500, request_id: req.id, details: { provider: err.provider } });
+    }
     if (err instanceof AppError) {
       return reply.status(err.status).send({ code: err.code, message: err.message, retryable: err.retryable, request_id: req.id, details: err.details });
     }

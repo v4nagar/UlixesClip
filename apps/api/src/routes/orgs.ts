@@ -74,7 +74,7 @@ export async function orgRoutes(app: FastifyInstance, { sql, cfg }: Deps) {
 
   app.get("/v1/orgs/current/members", { preHandler: requireOrg(sql, "viewer") }, async (req) => {
     const members = await sql`
-      SELECT u.id, u.email, u.display_name, m.role, m.created_at FROM memberships m JOIN users u ON u.id = m.user_id
+      SELECT u.id, u.email, u.display_name, m.role, m.can_publish, m.created_at FROM memberships m JOIN users u ON u.id = m.user_id
       WHERE m.organization_id = ${req.membership!.orgId} ORDER BY m.created_at`;
     return { members };
   });
@@ -110,22 +110,30 @@ export async function orgRoutes(app: FastifyInstance, { sql, cfg }: Deps) {
     },
   );
 
-  app.patch<{ Params: { userId: string }; Body: { role: Role } }>(
+  app.patch<{ Params: { userId: string }; Body: { role?: Role; can_publish?: boolean } }>(
     "/v1/orgs/current/members/:userId",
     {
       preHandler: requireOrg(sql, "admin"),
       schema: {
         params: { type: "object", required: ["userId"], properties: { userId: uuid } },
-        body: { type: "object", additionalProperties: false, required: ["role"], properties: { role: { enum: ROLES } } },
+        body: { type: "object", additionalProperties: false, minProperties: 1, properties: { role: { enum: ROLES }, can_publish: { type: "boolean" } } },
       },
     },
     async (req) => {
       const { orgId, role: mine } = req.membership!;
-      const to = req.body.role;
       await sql.begin(async (tx) => {
         const members = await lockMembers(tx, orgId);
         const target = members.find((m) => m.user_id === req.params.userId);
         if (!target) throw notFound("member");
+        const to = req.body.role ?? target.role;
+        if (req.body.can_publish !== undefined) {
+          // Publishing permission for editors (owners/admins always may publish). Same owner rule as role changes.
+          if (target.role === "owner" && mine !== "owner") throw forbidden("Only an owner can change ownership.");
+          await tx`UPDATE memberships SET can_publish = ${req.body.can_publish} WHERE organization_id = ${orgId} AND user_id = ${target.user_id}`;
+          await tx`INSERT INTO audit_events (organization_id, actor_id, action, resource_type, resource_id, context)
+            VALUES (${orgId}, ${req.user!.id}, 'member.can_publish', 'user', ${target.user_id}, ${tx.json({ can_publish: req.body.can_publish })})`;
+          if (req.body.role === undefined) return;
+        }
         // Ownership is the owner's to give or take; admins manage everyone else.
         if ((target.role === "owner" || to === "owner") && mine !== "owner") throw forbidden("Only an owner can change ownership.");
         if (target.role === "owner" && to !== "owner" && members.filter((m) => m.role === "owner").length === 1) throw lastOwner();

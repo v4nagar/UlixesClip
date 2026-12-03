@@ -9,7 +9,10 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run test/unit",
-    "test:db": "node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration"
+    "test:db": "node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration --no-file-parallelism",
+    "dev:integrations": "tsx watch --env-file-if-exists=../../.env src/integrations/worker.ts",
+    "integrations": "node --env-file-if-exists=../../.env dist/integrations/worker.js",
+    "billing:reconcile": "tsx --env-file-if-exists=../../.env src/integrations/worker.ts --reconcile-only"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.5",

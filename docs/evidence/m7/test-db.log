@@ -1,0 +1,73 @@
+
+> ulixesclip@ test:db D:\UlixesClip
+> pnpm --filter @ulixes/db test:db && pnpm --filter @ulixes/api test:db && node scripts/run-py.mjs -m pytest workers/media/tests/test_probe_job.py workers/media/tests/test_analyze_job.py workers/media/tests/test_reliability.py -q -rs
+
+
+> @ulixes/db@0.1.0 test:db D:\UlixesClip\packages\db
+> node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mD:/UlixesClip/packages/db[39m
+
+ [32m✓[39m test/integration/schema.test.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 679[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m6 passed[39m[22m[90m (6)[39m
+[2m   Start at [22m 13:05:17
+[2m   Duration [22m 1.90s[2m (transform 134ms, setup 0ms, collect 184ms, tests 679ms, environment 0ms, prepare 304ms)[22m
+
+
+> @ulixes/api@0.1.0 test:db D:\UlixesClip\apps\api
+> node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration --no-file-parallelism
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mD:/UlixesClip/apps/api[39m
+
+ [32m✓[39m test/integration/api.test.ts [2m([22m[2m29 tests[22m[2m)[22m[33m 6480[2mms[22m[39m
+   [33m[2m✓[22m[39m previews and exports[2m > [22mcreates exports of an exact revision, lists, downloads, cancels; enforces roles and tenancy [33m 317[2mms[22m[39m
+   [33m[2m✓[22m[39m EDIT-01 / EDIT-02 reversible editor[2m > [22mEDIT-02: correction, cut, reorder, crop, style, gain; undo/redo/restore as new revisions; validation errors [33m 311[2mms[22m[39m
+   [33m[2m✓[22m[39m AUTH-01 / AUTH-02 sweep over every route[2m > [22manother tenant gets a non-disclosing 404 and a viewer cannot write, on every route that takes an id [33m 462[2mms[22m[39m
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mdraft → approved → scheduled → uploading → processing → published, with approval rights and DST validation
+[22m[39m[integrations] publish.upload a1f16e33-96b0-45cd-b428-4ed264ac9a54 → PLATFORM_PROCESSING
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mdraft → approved → scheduled → uploading → processing → published, with approval rights and DST validation
+[22m[39m[integrations] publish.upload a1f16e33-96b0-45cd-b428-4ed264ac9a54 → PUBLISHED
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mPUB-01: a reply lost after the upload completed is reconciled through the session status, not re-uploaded
+[22m[39m[integrations] publish.upload 5ad6e102-2412-495a-9096-da9f50204c21 → PLATFORM_PROCESSING
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mPUB-01: a reply lost after the upload completed is reconciled through the session status, not re-uploaded
+[22m[39m[integrations] publish.upload 5ad6e102-2412-495a-9096-da9f50204c21 → PUBLISHED
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mPUB-01: when the provider can no longer tell, the task becomes UNKNOWN_EXTERNAL_RESULT for a person to resolve
+[22m[39m[integrations] publish.upload a61138a2-9672-4cba-9a7a-bff7acd8475d → RETRY_WAIT
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mPUB-01: when the provider can no longer tell, the task becomes UNKNOWN_EXTERNAL_RESULT for a person to resolve
+[22m[39m[integrations] publish.upload a61138a2-9672-4cba-9a7a-bff7acd8475d → UNKNOWN_EXTERNAL_RESULT
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mPUB-01: when the provider can no longer tell, the task becomes UNKNOWN_EXTERNAL_RESULT for a person to resolve
+[22m[39m[integrations] publish.upload 5633aa60-3d06-4924-9db2-3ac03b947a3e → PLATFORM_PROCESSING
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2mPUB-01: when the provider can no longer tell, the task becomes UNKNOWN_EXTERNAL_RESULT for a person to resolve
+[22m[39m[integrations] publish.upload 5633aa60-3d06-4924-9db2-3ac03b947a3e → PUBLISHED
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2ma revoked grant moves the account to needs_reauth and the task to NEEDS_REAUTH; reconnect + retry resumes
+[22m[39m[integrations] publish.upload c055ce6d-f337-4465-a7de-4c34feaff481 → NEEDS_REAUTH
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2ma revoked grant moves the account to needs_reauth and the task to NEEDS_REAUTH; reconnect + retry resumes
+[22m[39m[integrations] publish.upload 66f13c6e-39a1-4d00-89ad-1dded6840835 → PLATFORM_PROCESSING
+
+[90mstdout[2m | test/integration/m7.test.ts[2m > [22m[2mM7 publishing state machine (fake provider)[2m > [22m[2ma revoked grant moves the account to needs_reauth and the task to NEEDS_REAUTH; reconnect + retry resumes
+[22m[39m[integrations] publish.upload 66f13c6e-39a1-4d00-89ad-1dded6840835 → PUBLISHED
+
+ [32m✓[39m test/integration/m7.test.ts [2m([22m[2m8 tests[22m[2m)[22m[33m 2527[2mms[22m[39m
+   [33m[2m✓[22m[39m M7 billing (Stripe test mode, fake provider)[2m > [22mcheckout grants nothing; reconciled provider state grants entitlements and units exactly once per invoice [33m 447[2mms[22m[39m
+   [33m[2m✓[22m[39m M7 publishing state machine (fake provider)[2m > [22mdraft → approved → scheduled → uploading → processing → published, with approval rights and DST validation [33m 344[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m2 passed[39m[22m[90m (2)[39m
+[2m      Tests [22m [1m[32m37 passed[39m[22m[90m (37)[39m
+[2m   Start at [22m 13:05:21
+[2m   Duration [22m 12.54s[2m (transform 667ms, setup 0ms, collect 2.34s, tests 9.01s, environment 1ms, prepare 483ms)[22m
+
+.........................                                                [100%]
+25 passed in 108.84s (0:01:48)
