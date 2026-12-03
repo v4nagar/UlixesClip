@@ -14,6 +14,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from ..config import Config
+from ..faults import point
 from ..jobs import Heartbeat, Job, emit, finish
 from ..media import Cancelled, MediaError, decode_check, make_proxy, make_thumbnail, probe
 
@@ -99,6 +100,7 @@ def handle(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat) -> No
                 return
             os.replace(proxy_tmp, cfg.object_path(artifacts["proxy"]))
             os.replace(thumb_tmp, cfg.object_path(artifacts["thumbnail"]))
+            point("probe.after_publish")
             cur.execute(
                 """UPDATE assets SET state = 'READY', duration_us = %s, width = %s, height = %s, rotation = %s,
                        fps_num = %s, fps_den = %s, has_audio = %s, probe = %s, artifacts = %s, failure = NULL, updated_at = now()

@@ -30,6 +30,8 @@ interface Detail {
     created_at: string;
   };
   asset: {
+    id: string;
+    retention_until: string | null;
     state: string;
     duration_us: number;
     width: number;
@@ -37,6 +39,7 @@ interface Detail {
     original_filename: string;
     media: { proxy: { url: string } | null; thumbnail: { url: string } | null } | null;
   } | null;
+  source_deleted: { at: string; reason: string } | null;
   jobs: Job[];
   event_cursor: number;
 }
@@ -175,6 +178,22 @@ export default function ProjectPage() {
   const detail = p.stage_detail ?? {};
   const pct = analyze && analyze.progress_total ? Math.min(100, Math.round((100 * analyze.progress_done) / analyze.progress_total)) : null;
 
+  async function deleteSource() {
+    if (!asset) return;
+    if (
+      !confirm(
+        "Delete the source video now? Clips, the transcript and finished exports stay, but clips can no longer be edited, previewed again or exported. This cannot be undone.",
+      )
+    )
+      return;
+    try {
+      await api("DELETE", `/v1/assets/${asset.id}`);
+      await load();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Could not delete the source video.");
+    }
+  }
+
   async function act(kind: "cancel" | "delete") {
     if (kind === "delete" && !confirm("Delete this project? Its clips and exports will no longer be accessible.")) return;
     try {
@@ -228,10 +247,32 @@ export default function ProjectPage() {
           ) : (
             <div className="alert info">Preview not available.</div>
           )}
+          {d.source_deleted && (
+            <div className="alert warn" role="status">
+              {d.source_deleted.reason === "retention"
+                ? "The source video reached the end of its retention period and was deleted."
+                : "The source video was deleted."}{" "}
+              Clips and finished exports remain; editing and new exports are no longer possible.
+            </div>
+          )}
           {asset && (
             <div className="sub">
               {asset.original_filename} · {fmtDuration(asset.duration_us)} · {asset.width}×{asset.height} · processing {fmtDuration(p.source_start_us) === "–" ? "0:00" : fmtDuration(p.source_start_us)}–
               {fmtDuration(p.source_end_us)}
+            </div>
+          )}
+          {asset && (
+            <div className="row sub" style={{ flexWrap: "wrap", gap: 8 }}>
+              {asset.retention_until && (
+                <span title="The source video is deleted automatically after this date; clips and finished exports stay.">
+                  Source kept until {new Date(asset.retention_until).toLocaleDateString()}
+                </span>
+              )}
+              {canEdit && !ACTIVE.includes(p.state) && (
+                <button className="btn danger" onClick={deleteSource}>
+                  Delete source video
+                </button>
+              )}
             </div>
           )}
         </section>
@@ -326,14 +367,14 @@ export default function ProjectPage() {
                   </button>
                   {p.state === "READY" && (
                     <Link className="btn" href={`/app/clips/${c.id}`}>
-                      ✎ {canEdit ? "Edit" : "Open"}
+                      ✎ {canEdit && !d.source_deleted ? "Edit" : "Open"}
                     </Link>
                   )}
                   {c.current_revision > 1 && <span className="badge">r{c.current_revision}</span>}
                 </div>
                 <p className="sub" style={{ margin: 0 }}>{c.explanation}</p>
                 {clipText(c) && <blockquote className="clip-text">{clipText(c)}</blockquote>}
-                {p.state === "READY" && <ClipExports clipId={c.id} canEdit={canEdit} />}
+                {p.state === "READY" && <ClipExports clipId={c.id} canEdit={canEdit && !d.source_deleted} />}
                 </div>
               </li>
             ))}

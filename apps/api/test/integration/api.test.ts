@@ -530,6 +530,115 @@ describe("EDIT-01 / EDIT-02 reversible editor", () => {
   });
 });
 
+describe("AUTH-01 / AUTH-02 sweep over every route", () => {
+  it("another tenant gets a non-disclosing 404 and a viewer cannot write, on every route that takes an id", async () => {
+    const owner = await signup("sweep-owner");
+    const viewer = await signup("sweep-viewer");
+    const other = await signup("sweep-other");
+    // A full set of tenant-A resources.
+    const assetId = await readyAsset(owner);
+    const upload = (await owner.req("POST", "/v1/uploads", { filename: "b.mp4", mime_type: "video/mp4", size_bytes: 2000 }, { "idempotency-key": key() })).json();
+    const p = (await owner.req("POST", "/v1/projects", { asset_id: assetId, recipe }, { "idempotency-key": key() })).json();
+    await sql`UPDATE projects SET state = 'READY' WHERE id = ${p.id}`;
+    const [clip] = await sql`INSERT INTO clips (organization_id, project_id, title, rank, score, score_method, explanation, source_start_us, source_end_us)
+                             VALUES (${owner.orgId}, ${p.id}, 'Secret title', 0, 50, 'baseline-v1', 'Secret explanation', 0, 1000000) RETURNING id`;
+    const { fixturesDir } = await import("@ulixes/contracts");
+    const { readFileSync } = await import("node:fs");
+    const comp = { ...JSON.parse(readFileSync(join(fixturesDir, "compositions/two-span.json"), "utf8")), revision: 1 };
+    await sql`INSERT INTO clip_revisions (organization_id, clip_id, revision, composition, content_hash, operation_type)
+              VALUES (${owner.orgId}, ${clip!.id}, 1, ${sql.json(comp)}, 'h', 'initial')`;
+    const exp = (await owner.req("POST", `/v1/clips/${clip!.id}/exports`, {}, { "idempotency-key": key() })).json();
+    const [job] = await sql`SELECT id FROM jobs WHERE resource_id = ${exp.id}`;
+    const ids: Record<string, string> = {
+      "/v1/assets/:id": assetId, "/v1/uploads/:id": upload.id, "/v1/projects/:id": p.id, "/v1/clips/:id": clip!.id,
+      "/v1/exports/:id": exp.id, "/v1/jobs/:id": job!.id,
+    };
+    const secrets = [assetId, upload.id, clip!.id, exp.id, "Secret title", "Secret explanation", "storage/objects", "object_key"];
+    const vEmail = (viewer as unknown as { email: string }).email;
+    expect((await owner.req("POST", "/v1/orgs/current/members", { email: vEmail, role: "viewer" })).statusCode).toBe(201);
+    viewer.orgId = owner.orgId;
+
+    const inventory = (app as unknown as { routeInventory: Array<{ method: string; url: string }> }).routeInventory;
+    const withId = inventory.filter((r) => r.url.startsWith("/v1/") && r.url.includes(":id"));
+    expect(withId.length).toBeGreaterThan(15);
+    const bodies: Record<string, unknown> = {
+      "POST /v1/clips/:id/operations": { operation_id: "op-sweep-0001", base_revision: 1, type: "audio.set_gain", payload: { gain_db: 1 } },
+      "POST /v1/clips/:id/restore": { operation_id: "op-sweep-0002", base_revision: 1, revision: 1 },
+      "POST /v1/clips/:id/exports": {},
+      "POST /v1/uploads/:id/parts": { part_numbers: [1] },
+    };
+    const checked: string[] = [];
+    for (const r of withId) {
+      const prefix = Object.keys(ids).find((k) => r.url.startsWith(k));
+      expect(prefix, `no tenant fixture for ${r.method} ${r.url}: add one to this sweep`).toBeTruthy();
+      const path = r.url.replace(":id", ids[prefix!]!);
+      const body = bodies[`${r.method} ${r.url}`] ?? (r.method === "GET" || r.method === "DELETE" ? undefined : {});
+      const res = await other.req(r.method, path, body, { "idempotency-key": key() });
+      expect(res.statusCode, `${r.method} ${r.url} as another tenant`).toBe(404);
+      for (const s of secrets) expect(res.body, `${r.method} ${r.url} leaked ${s}`).not.toContain(s);
+      if (r.method !== "GET") {
+        const v = await viewer.req(r.method, path, body, { "idempotency-key": key() });
+        expect(v.statusCode, `${r.method} ${r.url} as viewer`).toBe(403);
+      }
+      checked.push(`${r.method} ${r.url}`);
+    }
+    // The owner's resources are untouched by all of the above.
+    expect((await owner.req("GET", `/v1/clips/${clip!.id}`)).json().current_revision).toBe(1);
+    expect((await owner.req("GET", `/v1/projects/${p.id}`)).statusCode).toBe(200);
+    expect(checked).toEqual(expect.arrayContaining(["DELETE /v1/assets/:id", "POST /v1/clips/:id/operations", "GET /v1/exports/:id"]));
+  });
+});
+
+describe("source deletion and retention", () => {
+  it("deleting a source stops pending work, keeps delivered exports, and blocks edits/exports with a clear reason", async () => {
+    const a = await signup("src-del");
+    const assetId = await readyAsset(a);
+    const p = (await a.req("POST", "/v1/projects", { asset_id: assetId, recipe }, { "idempotency-key": key() })).json();
+    const asset = (await a.req("GET", `/v1/assets/${assetId}`)).json();
+    const days = (new Date(asset.retention_until).getTime() - Date.now()) / 86_400_000;
+    expect(days).toBeGreaterThan(29.9);
+    expect(days).toBeLessThanOrEqual(30); // SOURCE_RETENTION_DAYS default, visible to the client
+    await sql`UPDATE projects SET state = 'PREVIEWING' WHERE id = ${p.id}`;
+    const [clip] = await sql`INSERT INTO clips (organization_id, project_id, title, rank, score, score_method, explanation, source_start_us, source_end_us)
+                             VALUES (${a.orgId}, ${p.id}, 'C', 0, 50, 'baseline-v1', 'e', 10000000, 40000000) RETURNING id`;
+    const { fixturesDir } = await import("@ulixes/contracts");
+    const { readFileSync } = await import("node:fs");
+    const comp = { ...JSON.parse(readFileSync(join(fixturesDir, "compositions/two-span.json"), "utf8")), revision: 1 };
+    await sql`INSERT INTO clip_revisions (organization_id, clip_id, revision, composition, content_hash, operation_type)
+              VALUES (${a.orgId}, ${clip!.id}, 1, ${sql.json(comp)}, 'h', 'initial')`;
+    const queued = (await a.req("POST", `/v1/clips/${clip!.id}/exports`, {}, { "idempotency-key": key() })).json();
+    const done = (await a.req("POST", `/v1/clips/${clip!.id}/exports`, { captions: "none" }, { "idempotency-key": key() })).json();
+    await sql`UPDATE exports SET state = 'READY', object_key = ${`orgs/${a.orgId}/exports/${done.id}/c.mp4`}, sha256 = 'abc' WHERE id = ${done.id}`;
+    await sql`UPDATE jobs SET state = 'SUCCEEDED' WHERE resource_id = ${done.id}`;
+
+    expect((await a.req("DELETE", `/v1/assets/${assetId}`)).statusCode).toBe(204);
+    expect((await a.req("GET", `/v1/assets/${assetId}`)).statusCode).toBe(404);
+    expect((await a.req("DELETE", `/v1/assets/${assetId}`)).statusCode).toBe(404);
+    const detail = (await a.req("GET", `/v1/projects/${p.id}`)).json();
+    expect(detail).toMatchObject({ asset: null, source_deleted: { reason: "user" }, project: { state: "READY" } });
+    expect((await a.req("GET", `/v1/exports/${queued.id}`)).json()).toMatchObject({ state: "FAILED", failure: { code: "source.deleted" } });
+    const [qj] = await sql`SELECT state FROM jobs WHERE resource_id = ${queued.id}`;
+    expect(qj!.state).toBe("CANCELED");
+    expect((await a.req("GET", `/v1/exports/${done.id}`)).json()).toMatchObject({ state: "READY" });
+    const c = (await a.req("GET", `/v1/clips/${clip!.id}`)).json();
+    expect(c).toMatchObject({ source: null, source_deleted: { reason: "user" }, current_revision: 1 });
+    const edit = await a.req("POST", `/v1/clips/${clip!.id}/operations`, { operation_id: "op-after-delete", base_revision: 1, type: "audio.set_gain", payload: { gain_db: 1 } });
+    expect(edit.statusCode).toBe(409);
+    expect(edit.json().code).toBe("source.deleted");
+    const ex = await a.req("POST", `/v1/clips/${clip!.id}/exports`, {}, { "idempotency-key": key() });
+    expect(ex.json().code).toBe("source.deleted");
+    const [audit] = await sql`SELECT action FROM audit_events WHERE resource_id = ${assetId}`;
+    expect(audit!.action).toBe("asset.delete");
+  });
+
+  it("readiness reports dependencies and queue metrics without tenant data", async () => {
+    const r = await app.inject({ method: "GET", url: "/ready" });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ status: "ready", checks: { database: "ok", storage: "ok" }, queue: { waiting: expect.any(Number), running: expect.any(Number) } });
+    expect(r.body).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+  });
+});
+
 describe("AUTH-01 / AUTH-02 tenant isolation and roles", () => {
   it("another tenant gets non-disclosing 404s and no media URLs", async () => {
     const a = await signup("alice");

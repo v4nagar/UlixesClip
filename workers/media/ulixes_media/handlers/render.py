@@ -20,6 +20,7 @@ from psycopg.types.json import Jsonb
 
 from .. import captions, render
 from ..config import Config
+from ..faults import point
 from ..jobs import Heartbeat, Job, emit, finish
 from ..media import Cancelled, MediaError
 
@@ -131,6 +132,7 @@ def handle_preview(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbea
                 finish(cur, job, "SUCCEEDED", result={"superseded_by": c["current_revision"]})
                 return
             os.replace(out, final)
+            point("preview.after_publish")
             preview = {"revision": revision, "object_key": key, "renderer_version": render.RENDERER_VERSION,
                        "sha256": _sha256(final), **checks}
             cur.execute("UPDATE clips SET preview_state='READY', preview=%s, updated_at=now() WHERE organization_id=%s AND id=%s",
@@ -248,6 +250,7 @@ def handle_export(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat
                 dest = cfg.object_path(k)
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(out if ext == "mp4" else work / f"clip.{ext}", dest)
+            point("export.after_publish")  # files in place, row not yet committed
             cur.execute(
                 """UPDATE exports SET state='READY', object_key=%s, sidecars=%s, sha256=%s, duration_us=%s, renderer_version=%s,
                           cache_key=%s, verification=%s, reused_from=%s, failure=NULL, updated_at=now()

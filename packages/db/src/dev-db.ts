@@ -14,11 +14,25 @@ const port = Number(process.env.DEV_PG_PORT ?? 54329);
 const user = process.env.DEV_PG_USER ?? "ulixes";
 const password = process.env.DEV_PG_PASSWORD ?? "ulixes_dev_only";
 
-const pg = new EmbeddedPostgres({ databaseDir: dataDir, user, password, port, persistent: true, onLog: () => {} });
+// Postgres output is kept quiet unless something fails; then it is printed with the error.
+const log: string[] = [];
+const pg = new EmbeddedPostgres({ databaseDir: dataDir, user, password, port, persistent: true, onLog: (m: unknown) => void log.push(String(m)) });
 
 const fresh = !existsSync(join(dataDir, "PG_VERSION"));
-if (fresh) await pg.initialise();
-await pg.start();
+try {
+  if (fresh) await pg.initialise();
+  await pg.start();
+} catch (e) {
+  console.error(log.slice(-40).join("\n"));
+  console.error(`\ndev postgres failed to start: ${e instanceof Error ? e.message : String(e)}`);
+  if (/\s/.test(repo))
+    console.error(
+      `The repository path contains a space (${repo}). The embedded PostgreSQL cannot initialise its cluster there on Windows.\n` +
+        "Clone the repository into a path without spaces (for example D:\\UlixesClip), or point DATABASE_URL at another PostgreSQL 15+ server.",
+    );
+  if (fresh) console.error(`If you retry, delete the partial cluster first: ${dataDir}`);
+  process.exit(1);
+}
 if (fresh) {
   await pg.createDatabase("ulixes");
   await pg.createDatabase("ulixes_test");

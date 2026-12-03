@@ -83,7 +83,8 @@ export async function uploadRoutes(app: FastifyInstance, { sql, cfg, storage }: 
           const objectKey = `orgs/${orgId}/assets/${assetId}/source`;
           await tx`
             INSERT INTO assets (organization_id, id, object_key, original_filename, mime_type, size_bytes, state, created_by, retention_until)
-            VALUES (${orgId}, ${assetId}, ${objectKey}, ${filename}, ${body.mime_type}, ${body.size_bytes}, 'UPLOADING', ${req.user!.id}, now() + interval '30 days')`;
+            VALUES (${orgId}, ${assetId}, ${objectKey}, ${filename}, ${body.mime_type}, ${body.size_bytes}, 'UPLOADING', ${req.user!.id},
+                    now() + make_interval(days => ${cfg.limits.sourceRetentionDays}))`;
           const [s] = await tx<SessionRow[]>`
             INSERT INTO upload_sessions (organization_id, asset_id, storage_upload_id, expected_size, part_size, part_count, status, created_by, expires_at)
             VALUES (${orgId}, ${assetId}, 'local', ${body.size_bytes}, ${partSizeBytes}, ${partCount}, 'OPEN', ${req.user!.id},

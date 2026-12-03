@@ -56,6 +56,7 @@ interface Clip {
   composition: Composition;
   history: { undo_to: number | null; redo_to: number | null };
   source: { width: number; height: number; duration_us: number; proxy: { url: string } | null } | null;
+  source_deleted: { at: string; reason: string } | null;
   revisions: Revision[];
 }
 interface Word {
@@ -171,7 +172,7 @@ export default function ClipEditor() {
 
   const push = edits.push;
   const pending = edits.queue.length > 0;
-  const editable = canEdit && edits.state.kind !== "conflict";
+  const editable = canEdit && !clip?.source_deleted && edits.state.kind !== "conflict";
 
   // Keyboard undo/redo outside text fields.
   useEffect(() => {
@@ -230,7 +231,7 @@ export default function ClipEditor() {
           <h1>{clip.title}</h1>
           <SaveIndicator state={st} revision={clip.current_revision} pending={edits.queue.length} />
         </div>
-        {canEdit && (
+        {canEdit && !clip.source_deleted && (
           <div className="row">
             <button className="btn" disabled={!editable || pending || !clip.history.undo_to} onClick={() => push("revision.undo", {}, "Undo")} title="Undo (Ctrl+Z)">
               ↶ Undo
@@ -241,6 +242,15 @@ export default function ClipEditor() {
           </div>
         )}
       </div>
+
+      {clip.source_deleted && (
+        <div className="alert warn" role="status">
+          {clip.source_deleted.reason === "retention"
+            ? "The source video reached the end of its retention period and was deleted, "
+            : "The source video was deleted, "}
+          so this clip is read-only: it can no longer be edited or exported. Finished exports below stay downloadable.
+        </div>
+      )}
 
       {st.kind === "conflict" && (
         <div className="alert warn stack" style={{ gap: 8 }} role="alert">
@@ -317,7 +327,7 @@ export default function ClipEditor() {
           <label className="sub row" style={{ gap: 6 }}>
             <input type="checkbox" checked={guide} onChange={(e) => setGuide(e.target.checked)} /> Safe-area guide
           </label>
-          <ExportBox clipId={clip.id} canEdit={canEdit} revision={clip.current_revision} pending={pending} />
+          <ExportBox clipId={clip.id} canEdit={canEdit && !clip.source_deleted} revision={clip.current_revision} pending={pending} />
         </section>
 
         <section className="card stack">
@@ -552,11 +562,11 @@ function SpanInspector(props: {
       >
         <label className="stack" style={{ gap: 2 }}>
           <span className="sub">Starts at (source, s)</span>
-          <input type="number" step="0.1" min={0} value={start} onChange={(e) => setStart(e.target.value)} disabled={disabled} style={{ width: 120 }} />
+          <input type="number" step="0.01" min={0} value={start} onChange={(e) => setStart(e.target.value)} disabled={disabled} style={{ width: 120 }} />
         </label>
         <label className="stack" style={{ gap: 2 }}>
           <span className="sub">Ends at (source, s)</span>
-          <input type="number" step="0.1" min={0} value={end} onChange={(e) => setEnd(e.target.value)} disabled={disabled} style={{ width: 120 }} />
+          <input type="number" step="0.01" min={0} value={end} onChange={(e) => setEnd(e.target.value)} disabled={disabled} style={{ width: 120 }} />
         </label>
         <button className="btn primary" disabled={disabled || !validTrim}>
           Apply trim

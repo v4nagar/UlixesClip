@@ -6,7 +6,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -14,7 +17,8 @@
     "migrate": "tsx --env-file-if-exists=../../.env src/cli.ts migrate",
     "dev-db": "tsx --env-file-if-exists=../../.env src/dev-db.ts",
     "test": "vitest run test/unit",
-    "test:db": "node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration"
+    "test:db": "node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration",
+    "sql": "tsx --env-file-if-exists=../../.env src/cli.ts sql"
   },
   "dependencies": {
     "postgres": "^3.4.7"

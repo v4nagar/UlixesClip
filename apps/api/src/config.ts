@@ -24,6 +24,8 @@ export interface Config {
     partUrlTtlSeconds: number;
     downloadUrlTtlSeconds: number;
     uploadSessionTtlHours: number;
+    /** Days an uploaded source is kept before the sweeper deletes it (spec default 30). */
+    sourceRetentionDays: number;
   };
 }
 
@@ -61,6 +63,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       partUrlTtlSeconds: 15 * 60,
       downloadUrlTtlSeconds: 15 * 60,
       uploadSessionTtlHours: 24,
+      sourceRetentionDays: Math.max(1, Number(env.SOURCE_RETENTION_DAYS ?? 30)),
     },
   };
 }

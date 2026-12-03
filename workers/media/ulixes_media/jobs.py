@@ -42,8 +42,9 @@ def emit(cur: psycopg.Cursor, org_id: str, topic: str, resource_type: str, resou
     )
 
 
-def recover_stale(conn: psycopg.Connection, stale_after_seconds: int) -> int:
-    """Running jobs whose worker stopped heartbeating go back to the queue (or fail when out of attempts)."""
+def recover_stale(conn: psycopg.Connection, stale_after_seconds: int) -> list[Job]:
+    """Running jobs whose worker stopped heartbeating go back to the queue (or fail when out of attempts).
+    Returns the jobs that FAILED this way so the caller can run their type's final-failure handler."""
     with conn.transaction(), conn.cursor() as cur:
         cur.execute(
             """
@@ -53,14 +54,15 @@ def recover_stale(conn: psycopg.Connection, stale_after_seconds: int) -> int:
               finished_at = CASE WHEN attempt >= max_attempts THEN now() END,
               locked_by = NULL, updated_at = now(), run_after = now()
             WHERE state = 'RUNNING' AND heartbeat_at < now() - make_interval(secs => %s)
-            RETURNING organization_id, id, state
+            RETURNING organization_id, id, state, type, resource_id, attempt, max_attempts, input
             """,
             (stale_after_seconds,),
         )
         rows = cur.fetchall()
         for r in rows:
             emit(cur, r["organization_id"], f"job.{r['state'].lower()}", "job", r["id"], {"reason": "worker.lost"})
-        return len(rows)
+        return [Job(str(r["organization_id"]), str(r["id"]), r["type"], str(r["resource_id"]), r["attempt"], r["max_attempts"], r["input"])
+                for r in rows if r["state"] == "FAILED"]
 
 
 ANALYZE_PER_ORG = int(os.environ.get("ANALYZE_CONCURRENCY_PER_ORG", "2"))

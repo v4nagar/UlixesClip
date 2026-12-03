@@ -120,15 +120,18 @@ export async function clipRoutes(app: FastifyInstance, { sql, cfg, storage }: De
       WHERE r.organization_id = ${orgId} AND r.clip_id = ${c.id} ORDER BY r.revision DESC`;
     const current = revisions.find((r) => r.revision === c.current_revision);
     const [src] = await sql`
-      SELECT a.width, a.height, a.duration_us, a.artifacts FROM projects p JOIN assets a ON a.organization_id = p.organization_id AND a.id = p.asset_id
-      WHERE p.organization_id = ${orgId} AND p.id = ${c.project_id as string} AND a.deleted_at IS NULL`;
+      SELECT a.width, a.height, a.duration_us, a.artifacts, a.deleted_at, a.deletion_reason
+      FROM projects p JOIN assets a ON a.organization_id = p.organization_id AND a.id = p.asset_id
+      WHERE p.organization_id = ${orgId} AND p.id = ${c.project_id as string}`;
     return {
       ...clipView(storage, ttl, c),
       composition: current?.composition ?? null,
       history: historyOf(revisions as unknown as RevisionRow[]),
-      source: src
-        ? { width: src.width, height: src.height, duration_us: Number(src.duration_us), proxy: src.artifacts?.proxy ? storage.downloadUrl(src.artifacts.proxy, ttl) : null }
-        : null,
+      source:
+        src && !src.deleted_at
+          ? { width: src.width, height: src.height, duration_us: Number(src.duration_us), proxy: src.artifacts?.proxy ? storage.downloadUrl(src.artifacts.proxy, ttl) : null }
+          : null,
+      source_deleted: src?.deleted_at ? { at: src.deleted_at, reason: src.deletion_reason } : null,
       revisions: revisions.map(({ composition: _, ...r }) => r),
     };
   }
@@ -159,10 +162,11 @@ export async function clipRoutes(app: FastifyInstance, { sql, cfg, storage }: De
   async function applyEdit(orgId: string, userId: string, clipId: string, op: EditOperation) {
     return sql.begin(async (tx) => {
       const [c] = await tx`
-        SELECT c.id, c.project_id, c.current_revision, c.transcript_version_id, p.state AS project_state, a.duration_us AS asset_duration_us
+        SELECT c.id, c.project_id, c.current_revision, c.transcript_version_id, p.state AS project_state, a.duration_us AS asset_duration_us,
+               a.deleted_at AS asset_deleted_at
         FROM clips c JOIN projects p ON p.organization_id = c.organization_id AND p.id = c.project_id
         JOIN assets a ON a.organization_id = p.organization_id AND a.id = p.asset_id
-        WHERE c.organization_id = ${orgId} AND c.id = ${clipId} AND c.deleted_at IS NULL AND p.deleted_at IS NULL AND a.deleted_at IS NULL
+        WHERE c.organization_id = ${orgId} AND c.id = ${clipId} AND c.deleted_at IS NULL AND p.deleted_at IS NULL
         FOR UPDATE OF c`;
       if (!c) throw notFound("clip");
       const opDoc = { type: op.type, payload: op.payload };
@@ -176,6 +180,7 @@ export async function clipRoutes(app: FastifyInstance, { sql, cfg, storage }: De
         return { revision: prior.revision as number, replayed: true };
       }
       if (!EDITABLE_PROJECT.includes(c.project_state)) throw conflict("clip.not_editable", "This project is not in a state that allows editing.");
+      if (c.asset_deleted_at) throw sourceDeleted();
       if (op.base_revision !== c.current_revision) {
         const [cur] = await tx`
           SELECT r.revision, r.operation_type, r.created_at, u.email AS created_by_email FROM clip_revisions r LEFT JOIN users u ON u.id = r.created_by
@@ -308,9 +313,12 @@ export async function clipRoutes(app: FastifyInstance, { sql, cfg, storage }: De
         { orgId, actorId: req.user!.id, operation: `clip.export:${req.params.id}`, key: idempotencyKey(req), body: b, status: 202 },
         async (tx) => {
           const [c] = await tx`
-            SELECT c.id, c.current_revision FROM clips c JOIN projects p ON p.organization_id = c.organization_id AND p.id = c.project_id
+            SELECT c.id, c.current_revision, a.deleted_at AS asset_deleted_at
+            FROM clips c JOIN projects p ON p.organization_id = c.organization_id AND p.id = c.project_id
+            JOIN assets a ON a.organization_id = p.organization_id AND a.id = p.asset_id
             WHERE c.organization_id = ${orgId} AND c.id = ${req.params.id} AND c.deleted_at IS NULL AND p.deleted_at IS NULL FOR SHARE OF c`;
           if (!c) throw notFound("clip");
+          if (c.asset_deleted_at) throw sourceDeleted();
           const revision = b.revision ?? c.current_revision;
           const [rev] = await tx`SELECT composition FROM clip_revisions WHERE organization_id = ${orgId} AND clip_id = ${c.id} AND revision = ${revision}`;
           if (!rev) throw conflict("export.revision_missing", `Revision ${revision} of this clip does not exist.`);
@@ -383,3 +391,6 @@ function editMessage(e: TimelineError): string {
   };
   return m[e.code] ?? e.message;
 }
+
+const sourceDeleted = () =>
+  conflict("source.deleted", "The source video for this clip was deleted, so it can no longer be edited or exported. Existing exports stay downloadable.");

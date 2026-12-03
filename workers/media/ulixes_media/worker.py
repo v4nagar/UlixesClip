@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import signal
 import time
 import traceback
 
 from .config import Config
 from .handlers import FINAL_FAILURE, HANDLERS
-from .jobs import Heartbeat, claim, connect, recover_stale, retry_or_fail, WORKER_ID
+from .jobs import Heartbeat, claim, connect, recover_stale, retry_or_fail, WORKER_ID  # noqa: F401
 from .media import Cancelled
+from .sweep import sweep
 
 log = logging.getLogger("ulixes.worker")
 
@@ -34,11 +36,25 @@ def run_one(cfg: Config, conn, types: list[str]) -> bool:
     return True
 
 
+def recover(cfg: Config, conn) -> None:
+    """Requeue jobs whose worker died; for jobs that ran out of attempts that way, settle their resource
+    (e.g. mark the project FAILED) exactly as an in-process final failure would, so nothing stays stuck."""
+    for job in recover_stale(conn, cfg.stale_after_seconds):
+        log.warning("job %s %s lost its worker on the final attempt", job.type, job.id)
+        if job.type in FINAL_FAILURE:
+            try:
+                FINAL_FAILURE[job.type](conn, job)
+            except Exception:  # never let settling one job stop the worker
+                log.exception("final-failure handler for %s failed", job.id)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true", help="process available jobs then exit")
     ap.add_argument("--types", default=",".join(HANDLERS), help="comma-separated job types")
     ap.add_argument("--poll", type=float, default=1.0)
+    ap.add_argument("--sweep-every", type=float, default=float(os.environ.get("SWEEP_INTERVAL_SECONDS", 600)),
+                    help="seconds between retention/cleanup sweeps (0 disables)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     cfg = Config.from_env()
@@ -56,8 +72,15 @@ def main() -> None:
     signal.signal(signal.SIGTERM, stop)
     conn = connect(cfg.database_url)
     log.info("worker %s handling %s (storage %s)", WORKER_ID, types, cfg.storage_dir)
+    last_sweep = 0.0
     while not stopping:
-        recover_stale(conn, cfg.stale_after_seconds)
+        recover(cfg, conn)
+        if args.sweep_every and time.monotonic() - last_sweep >= args.sweep_every:
+            last_sweep = time.monotonic()
+            try:
+                sweep(cfg, conn)
+            except Exception:
+                log.exception("sweep failed")
         worked = run_one(cfg, conn, types)
         if not worked:
             if args.once:

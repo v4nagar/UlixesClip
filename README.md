@@ -1,40 +1,89 @@
 # UlixesClip
 
-Turn long videos (interviews, lessons, webinars, podcasts) into short, captioned, reframed clips.
+Turn long talking-head videos (interviews, lessons, webinars, podcasts) into short, captioned, vertically reframed clips
+that you can correct, trim, reorder, reframe and export — running entirely on your own machine.
 
 - Product/engineering spec: [docs/SPEC.md](docs/SPEC.md)
-- Progress and evidence: [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md)
+- Progress, evidence and known limitations: [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md)
 - Deviations from the spec: [docs/DECISIONS.md](docs/DECISIONS.md)
+- Operating the local stack (stuck jobs, failed renders, cleanup, backups): [docs/RUNBOOK.md](docs/RUNBOOK.md)
 - Original research and starter pack (reference only): [docs/reference/](docs/reference/)
+
+## What works locally (Level A) and what is not connected
+
+| Area | Status |
+|---|---|
+| Accounts, workspaces, roles (owner/editor/viewer), tenant isolation | Local, real |
+| Resumable multipart upload, ffprobe validation, proxy + thumbnail | Local, real (FFmpeg) |
+| Speech recognition | Local, real ([faster-whisper](https://github.com/SYSTRAN/faster-whisper) on CPU; model downloaded once) |
+| Clip suggestions | Local rule-based baseline. **Model-assisted curation is implemented but was never run live** (needs `ANTHROPIC_API_KEY`, optional extra) |
+| Vertical previews, burned-in captions, exports (MP4 + SRT + VTT) | Local, real (FFmpeg/libx264) |
+| Editor: word corrections, cut, trim, reorder, crop, undo/redo, conflict-safe saves | Local, real |
+| Retention, deletion, crash recovery, cleanup sweeper | Local, real |
+| Object storage | Local filesystem behind signed URLs. The S3 driver settings exist but S3/MinIO/R2 was **not tested** |
+| Email (verification, invites), billing, social publishing, SSO | **Not implemented** |
 
 ## Layout
 
 ```
 apps/
-  web/           Next.js UI (login, projects, create/upload, project detail); proxies /api to the API
-  api/           Fastify HTTP API: auth, workspaces, resumable uploads, projects, jobs, signed media URLs
+  web/           Next.js UI (sign-in, projects, upload, project page, clip editor); proxies /api to the API
+  api/           Fastify HTTP API: auth, workspaces, uploads, projects, clips/edits, exports, signed media URLs
 packages/
   contracts/     canonical JSON Schemas, generated TS types, shared test fixtures
-  timeline/      source<->output time mapping, composition validation, typed edit operations
+  timeline/      composition model, source<->output time mapping, typed edit operations, history replay
   db/            migration runner, Postgres client, embedded dev Postgres
-workers/media/   Python worker: Postgres job queue, asset validation (ffprobe/decode), proxy + thumbnail; ASR/curation/render next
-infra/migrations versioned SQL
+workers/media/   Python worker: Postgres job queue, probe/proxy, ASR, clip curation, preview/export rendering, sweeper
+infra/migrations versioned SQL (applied by `pnpm db:migrate` and on API start)
+scripts/         setup helpers, speech fixture generator, end-to-end scripts per milestone
 ```
 
 ## Prerequisites
-Node 22+ (24 tested), pnpm 10, Python 3.11+ (3.13 tested), FFmpeg (`winget install Gyan.FFmpeg`; on PATH, or set
-`FFMPEG_PATH`/`FFPROBE_PATH` in `.env`).
-No Docker or admin rights required for development.
 
-## Setup
+- Node 22+ (24 tested) and pnpm 10 (`corepack enable` or `npm i -g pnpm@10`)
+- Python 3.11+ (3.13 tested) on PATH as `python` (Windows) / `python3`
+- FFmpeg with libx264 and libass (`winget install Gyan.FFmpeg`, `brew install ffmpeg`, `apt install ffmpeg`), on PATH or set
+  `FFMPEG_PATH` / `FFPROBE_PATH` in `.env`
+- ~2 GB free disk for the speech model, database and media. No Docker, no admin rights, no paid API needed.
+- **Clone into a path without spaces** (e.g. `D:\UlixesClip`). On Windows the embedded PostgreSQL cannot initialise its
+  cluster under a path such as `C:\Users\Jane Doe\...`; `pnpm dev:db` says so if it happens.
+
+Tested on Windows 10 (PowerShell). The scripts are cross-platform Node/Python; the speech fixture generator is Windows-only.
+
+## First run from a clean checkout
+
+```powershell
+git clone <this repository> UlixesClip
+```
+
+```powershell
+cd UlixesClip
+```
 
 ```powershell
 pnpm install
+```
+
+```powershell
 pnpm setup:py
+```
+
+```powershell
 Copy-Item .env.example .env
 ```
 
-## Run the dev database (separate terminal; Ctrl+C to stop)
+`pnpm setup:py` creates `workers/media/.venv` and installs the worker. Download the speech model once (`small` is the
+default in `.env`, ~485 MB; `tiny` is ~75 MB and is what the automated tests use):
+
+```powershell
+pnpm models:download small
+```
+
+```powershell
+pnpm models:download tiny
+```
+
+### Start the stack — one terminal each, in this order
 
 ```powershell
 pnpm dev:db
@@ -43,8 +92,6 @@ pnpm dev:db
 ```powershell
 pnpm db:migrate
 ```
-
-## Run the app (one terminal each, after the database is running)
 
 ```powershell
 pnpm dev:api
@@ -58,14 +105,25 @@ pnpm dev:worker
 pnpm dev:web
 ```
 
-Open http://localhost:3000, create an account, upload a video. The API listens on 127.0.0.1:4000 (health: `/health`,
-readiness: `/ready`); the browser only talks to :3000, which proxies `/api`. Projects stay **queued** until the M2 analysis worker exists.
+`pnpm dev:db` runs an embedded PostgreSQL 17 (data in `.data/postgres`, port 54329) and creates the `ulixes` and
+`ulixes_test` databases. The API listens on 127.0.0.1:4000 (`/health`, `/ready` with queue metrics); the browser only talks
+to http://localhost:3000, which proxies `/api`.
 
-End-to-end smoke test against the running stack:
+Open http://localhost:3000, create an account (sign-up creates your workspace), then **New project** → upload a video of
+someone speaking (MP4/MOV/MKV/WebM, up to 2 h / 5 GB) → choose language, clip length and aspect → **Create**. The project
+page shows the real stages (Transcribing → Finding clips → Rendering previews → Ready). Open a clip to edit it and export.
+
+A 2-minute speech video takes roughly 1 minute to reach Ready with the `small` model on a 4-core CPU; each export takes
+about as long as the clip plays.
+
+### Optional: a rights-free speech video for trying it out (Windows)
 
 ```powershell
-node scripts/e2e-m1.mjs path	oideo.mp4
+powershell -File scripts/make-speech-fixture.ps1 -Name three-habits
 ```
+
+This writes `.data/fixtures/three-habits.mp4` (≈2 min, synthesized voice over a test pattern) from
+`fixtures/speech/three-habits.txt`. A synthesized voice is not a substitute for real human speech when judging accuracy.
 
 ## Checks
 
@@ -77,8 +135,40 @@ pnpm check
 pnpm test:db
 ```
 
-`pnpm check` = generate types, build, typecheck, unit tests (TS + Python, incl. real FFmpeg). `pnpm test:db` needs the dev
-database running and **drops and recreates** the schema of `TEST_DATABASE_URL` (DB invariants, API integration, worker jobs).
+- `pnpm check`: generate types, build, typecheck, unit tests (TypeScript and Python, including real FFmpeg renders). No
+  database needed.
+- `pnpm test:db`: needs `pnpm dev:db` running. **Drops and recreates** the schema of `TEST_DATABASE_URL`, then runs the
+  database invariants, the API integration suite (including the cross-tenant sweep over every route) and the worker job
+  tests (including crash injection, retries, cancellation and the cleanup sweeper). The real-ASR tests are skipped, and
+  reported as skipped, when the `tiny` model is not downloaded.
 
-## Cleanup
-Stop the dev servers and `pnpm dev:db`, then delete `.data/` to remove the local database and uploaded media.
+End-to-end scripts against the **running** stack (they create their own account; credentials go to the gitignored
+`.data/e2e-account.txt`):
+
+```powershell
+node --env-file=.env scripts/e2e-m4.mjs .data/fixtures/three-habits.mp4
+```
+
+## Configuration (`.env`)
+
+All settings have working local defaults in [.env.example](.env.example). The ones you are most likely to change:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATABASE_URL` / `TEST_DATABASE_URL` | embedded Postgres on :54329 | Test URL must contain `test`; its schema is dropped on every test run |
+| `AUTH_SECRET` | `change-me-dev-only` | Session signing secret; production startup rejects the placeholder |
+| `STORAGE_LOCAL_DIR` | `.data/objects` | Where uploads, previews and exports are stored |
+| `FFMPEG_PATH` / `FFPROBE_PATH` | from PATH | FFmpeg binaries |
+| `ASR_MODEL` | `small` | `tiny`, `base`, `small`, `medium` (download it first with `pnpm models:download <name>`) |
+| `ASR_DEVICE` / `ASR_COMPUTE_TYPE` | `cpu` / `int8` | faster-whisper device settings |
+| `ANALYZE_CONCURRENCY_PER_ORG` | `2` | Analyses running at once per workspace |
+| `CURATION_MODE` | `baseline` | `model` uses Claude for clip selection (needs `ANTHROPIC_API_KEY` and `pip install -e "workers/media[model-curation]"`); falls back to baseline. Not verified live |
+| `SOURCE_RETENTION_DAYS` | `30` | Source videos are deleted automatically after this many days; clips, transcripts and finished exports stay |
+| `SWEEP_INTERVAL_SECONDS` | `600` | How often the worker runs the retention/cleanup sweep (`0` disables; run `pnpm sweep` by hand instead) |
+| `MAX_SOURCE_BYTES` / `MAX_SOURCE_DURATION_US` | 5 GiB / 2 h | Upload limits |
+| `UPLOAD_PART_BYTES` | 8 MiB | Multipart part size |
+
+## Stopping and cleaning up
+
+Stop the terminals with Ctrl+C (the worker finishes nothing half-way: an interrupted job is retried on the next start).
+Delete `.data/` to remove the local database, uploaded media, exports and downloaded models.

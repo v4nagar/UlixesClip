@@ -21,6 +21,7 @@ from ..compose import CANVAS
 from ..asr import AsrProvider, extract_audio, provider_from_env
 from ..compose import initial_composition, padded_bounds
 from ..config import Config
+from ..faults import point
 from ..contracts import schema_issues
 from ..jobs import Heartbeat, Job, emit, enqueue, finish
 from ..media import Cancelled, MediaError
@@ -166,6 +167,7 @@ def handle(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat) -> No
             tmp = dest.with_suffix(".tmp")
             tmp.write_text(json.dumps(transcript, ensure_ascii=False, separators=(",", ":")), "utf8")
             os.replace(tmp, dest)
+            point("analyze.after_transcript")
         payload = cfg.object_path(words_key).read_bytes()
         checksum = hashlib.sha256(payload).hexdigest()
         words = transcript["words"]
@@ -251,6 +253,7 @@ def handle(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat) -> No
                         (next_state, Jsonb(detail), job.organization_id, job.resource_id))
             cur.execute("UPDATE analysis_runs SET status='SUCCEEDED', finished_at=now(), artifacts=%s WHERE organization_id=%s AND id=%s",
                         (Jsonb({"transcript": words_key, "reused": bool(cached)}), job.organization_id, run_id))
+            point("analyze.before_commit")  # clips inserted, transaction not committed
             if not finish(cur, job, "SUCCEEDED", result=detail):
                 raise Cancelled()
             emit(cur, job.organization_id, f"project.{next_state.lower()}", "project", job.resource_id, {"state": next_state, **detail})

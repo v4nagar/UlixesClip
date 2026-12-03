@@ -94,7 +94,7 @@ def test_stale_running_job_is_recovered(db, cfg, media_dir):
     cfg = cfg.__class__(**{**cfg.__dict__, "database_url": URL})
     org, aid = seed(db, cfg, media_dir / "silent.mp4")
     db.execute("UPDATE jobs SET state='RUNNING', attempt=1, heartbeat_at=now()-interval '1 hour', locked_by='dead' WHERE resource_id=%s", (aid,))
-    assert recover_stale(db, 120) >= 1
+    assert recover_stale(db, 120) == []  # requeued, not failed
     assert job(db, org, aid)["state"] == "RETRY_WAIT"
     assert run_one(cfg, db, ["asset.probe"])
     assert asset(db, org, aid)["state"] == "READY"

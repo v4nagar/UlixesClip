@@ -61,6 +61,22 @@ export async function projectRoutes(app: FastifyInstance, { sql, cfg, storage }:
     return { ...rest, media: assetMedia(storage, ttl, a as never) };
   });
 
+  // Delete an uploaded source now instead of waiting for retention. Projects stay (clips, transcript, rendered exports);
+  // anything still waiting on the source stops with a visible reason; the sweeper removes the bytes.
+  app.delete<{ Params: { id: string } }>("/v1/assets/:id", { preHandler: requireOrg(sql, "editor"), schema: { params: idParams } }, async (req, reply) => {
+    const { orgId } = req.membership!;
+    await sql.begin(async (tx) => {
+      const [a] = await tx`SELECT id, state FROM assets WHERE organization_id = ${orgId} AND id = ${req.params.id} AND deleted_at IS NULL FOR UPDATE`;
+      if (!a) throw notFound("asset");
+      if (a.state === "UPLOADING") throw conflict("asset.uploading", "This upload is still in progress; cancel the upload instead.");
+      await tx`UPDATE assets SET state = 'DELETED', deleted_at = now(), deletion_reason = 'user', updated_at = now()
+               WHERE organization_id = ${orgId} AND id = ${a.id}`;
+      await tx`SELECT settle_after_source_deleted(${orgId}, ${a.id}, 'user')`;
+      await tx`INSERT INTO audit_events (organization_id, actor_id, action, resource_type, resource_id) VALUES (${orgId}, ${req.user!.id}, 'asset.delete', 'asset', ${a.id})`;
+    });
+    return reply.status(204).send();
+  });
+
   app.post<{ Body: ProjectBody }>(
     "/v1/projects",
     {
@@ -158,7 +174,14 @@ export async function projectRoutes(app: FastifyInstance, { sql, cfg, storage }:
     const [ev] = await sql`SELECT coalesce(max(id), 0)::int AS max_event FROM outbox_events WHERE organization_id = ${orgId} AND resource_id IN (${p.id}, ${p.asset_id})`;
     const max_event = ev?.max_event ?? 0;
     const { artifacts, ...asset } = a ?? {};
-    return { project: p, asset: a ? { ...asset, media: assetMedia(storage, ttl, a as never) } : null, jobs, event_cursor: max_event };
+    const [gone] = a ? [] : await sql`SELECT deleted_at, deletion_reason FROM assets WHERE organization_id = ${orgId} AND id = ${p.asset_id}`;
+    return {
+      project: p,
+      asset: a ? { ...asset, media: assetMedia(storage, ttl, a as never) } : null,
+      source_deleted: gone ? { at: gone.deleted_at, reason: gone.deletion_reason } : null,
+      jobs,
+      event_cursor: max_event,
+    };
   });
 
   /** Documented polling alternative to SSE: events after a cursor for this project and its asset. */

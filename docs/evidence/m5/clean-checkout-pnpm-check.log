@@ -1,0 +1,92 @@
+
+> ulixesclip@ check D:\ulx-clean
+> pnpm gen && pnpm build && pnpm typecheck && pnpm test && pnpm test:py
+
+
+> ulixesclip@ gen D:\ulx-clean
+> pnpm --filter @ulixes/contracts gen
+
+
+> @ulixes/contracts@0.1.0 gen D:\ulx-clean\packages\contracts
+> node scripts/gen-types.mjs
+
+generated src/generated/composition.ts
+generated src/generated/transcript.ts
+generated src/generated/edit-operation.ts
+generated src/generated/api-error.ts
+
+> ulixesclip@ build D:\ulx-clean
+> pnpm -r --filter !@ulixes/web build
+
+Scope: 4 of 6 workspace projects
+packages/contracts build$ tsc -p tsconfig.json
+packages/db build$ tsc -p tsconfig.json
+packages/contracts build: Done
+packages/db build: Done
+packages/timeline build$ tsc -p tsconfig.json
+packages/timeline build: Done
+apps/api build$ tsc -p tsconfig.json
+apps/api build: Done
+
+> ulixesclip@ typecheck D:\ulx-clean
+> pnpm -r typecheck
+
+Scope: 5 of 6 workspace projects
+apps/web typecheck$ tsc --noEmit
+packages/contracts typecheck$ tsc -p tsconfig.json --noEmit
+packages/db typecheck$ tsc -p tsconfig.json --noEmit
+packages/contracts typecheck: Done
+packages/db typecheck: Done
+apps/web typecheck: Done
+packages/timeline typecheck$ tsc -p tsconfig.json --noEmit
+packages/timeline typecheck: Done
+apps/api typecheck$ tsc -p tsconfig.json --noEmit
+apps/api typecheck: Done
+
+> ulixesclip@ test D:\ulx-clean
+> pnpm -r test
+
+Scope: 5 of 6 workspace projects
+packages/contracts test$ vitest run
+packages/db test$ vitest run test/unit
+packages/db test:  RUN  v3.2.7 D:/ulx-clean/packages/db
+packages/contracts test:  RUN  v3.2.7 D:/ulx-clean/packages/contracts
+packages/db test:  ✓ test/unit/migrations.test.ts (1 test) 19ms
+packages/db test:  Test Files  1 passed (1)
+packages/db test:       Tests  1 passed (1)
+packages/db test:    Start at  02:39:48
+packages/db test:    Duration  1.80s (transform 169ms, setup 0ms, collect 190ms, tests 19ms, environment 0ms, prepare 607ms)
+packages/db test: Done
+packages/contracts test:  ✓ test/schemas.test.ts (27 tests) 33ms
+packages/contracts test:  Test Files  1 passed (1)
+packages/contracts test:       Tests  27 passed (27)
+packages/contracts test:    Start at  02:39:48
+packages/contracts test:    Duration  2.49s (transform 204ms, setup 0ms, collect 754ms, tests 33ms, environment 1ms, prepare 447ms)
+packages/contracts test: Done
+packages/timeline test$ vitest run
+packages/timeline test:  RUN  v3.2.7 D:/ulx-clean/packages/timeline
+packages/timeline test:  ✓ test/operations.test.ts (10 tests) 27ms
+packages/timeline test:  ✓ test/vectors.test.ts (60 tests) 76ms
+packages/timeline test:  ✓ test/history.test.ts (5 tests) 14ms
+packages/timeline test:  Test Files  3 passed (3)
+packages/timeline test:       Tests  75 passed (75)
+packages/timeline test:    Start at  02:39:53
+packages/timeline test:    Duration  2.14s (transform 343ms, setup 0ms, collect 2.72s, tests 117ms, environment 1ms, prepare 1.42s)
+packages/timeline test: Done
+apps/api test$ vitest run test/unit
+apps/api test:  RUN  v3.2.7 D:/ulx-clean/apps/api
+apps/api test:  ✓ test/unit/config.test.ts (6 tests) 22ms
+apps/api test:  Test Files  1 passed (1)
+apps/api test:       Tests  6 passed (6)
+apps/api test:    Start at  02:39:57
+apps/api test:    Duration  1.22s (transform 192ms, setup 0ms, collect 231ms, tests 22ms, environment 0ms, prepare 303ms)
+apps/api test: Done
+
+> ulixesclip@ test:py D:\ulx-clean
+> node scripts/run-py.mjs -m pytest workers/media/tests -q -rs --ignore=workers/media/tests/test_probe_job.py --ignore=workers/media/tests/test_analyze_job.py --ignore=workers/media/tests/test_reliability.py
+
+ss...................................................................    [100%]
+=========================== short test summary info ===========================
+SKIPPED [1] workers\media\tests\test_asr.py:31: speech fixture missing (run scripts/make-speech-fixture.ps1)
+SKIPPED [1] workers\media\tests\test_asr.py:49: speech fixture missing (run scripts/make-speech-fixture.ps1)
+67 passed, 2 skipped in 35.74s

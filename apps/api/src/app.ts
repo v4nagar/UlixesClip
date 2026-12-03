@@ -34,6 +34,12 @@ export async function buildApp(cfg: Config, sql: Sql, opts: { logger?: boolean }
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, allErrors: false } },
   });
   registerErrorHandler(app);
+  // Route inventory, used by the tenant-isolation sweep test to prove every route was checked.
+  const routes: Array<{ method: string; url: string }> = [];
+  app.addHook("onRoute", (r) => {
+    for (const m of [r.method].flat()) if (m !== "HEAD") routes.push({ method: m, url: r.url });
+  });
+  app.decorate("routeInventory", routes);
   await app.register(cookie);
   app.addHook("onRequest", async (req, reply) => {
     reply.header("x-request-id", req.id);
@@ -58,7 +64,19 @@ export async function buildApp(cfg: Config, sql: Sql, opts: { logger?: boolean }
       checks.storage = "unavailable";
     }
     const ok = Object.values(checks).every((v) => v === "ok");
-    return reply.status(ok ? 200 : 503).send({ status: ok ? "ready" : "degraded", checks });
+    // Operational queue metrics (no tenant data): backlog, age of the oldest waiting job, recent failures, last worker heartbeat.
+    let queue: Record<string, unknown> | null = null;
+    if (checks.database === "ok") {
+      const [q] = await sql`
+        SELECT count(*) FILTER (WHERE state IN ('QUEUED','RETRY_WAIT'))::int AS waiting,
+               count(*) FILTER (WHERE state = 'RUNNING')::int AS running,
+               coalesce(extract(epoch FROM now() - min(created_at) FILTER (WHERE state IN ('QUEUED','RETRY_WAIT'))), 0)::int AS oldest_waiting_seconds,
+               count(*) FILTER (WHERE state = 'FAILED' AND finished_at > now() - interval '1 hour')::int AS failed_last_hour,
+               max(heartbeat_at) AS last_heartbeat_at
+        FROM jobs`;
+      queue = q ?? null;
+    }
+    return reply.status(ok ? 200 : 503).send({ status: ok ? "ready" : "degraded", checks, queue });
   });
 
   for (const r of [authRoutes, orgRoutes, uploadRoutes, projectRoutes, clipRoutes, storageRoutes]) {
