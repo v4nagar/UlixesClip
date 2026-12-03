@@ -184,3 +184,31 @@ Orphan removal waits for a grace period (1 h; 10 min for scratch directories), s
 The API records every registered route (`onRoute`). The AUTH-01/02 test walks every `/v1` route with an `:id` parameter. Each route
 must return 404 to another workspace with no identifiers or media URLs in the body, and 403 to a viewer for writes. A new route
 without a fixture fails the test, so isolation coverage cannot silently lag behind new endpoints.
+
+## D-028 — Credit accounting lives in Postgres functions and one trigger (2026-12-03)
+Reserve, settle, release and grant are SQL functions (`credit_reserve`, `credit_resolve`, `credit_grant`) so the API, the worker
+and the sweeper share one implementation. A project reserves `max(1, ceil(duration/60 s))` units in the same transaction that
+creates it. The `projects_credit_outcome` trigger settles on PREVIEWING/READY and releases on FAILED/CANCELED/DELETED or
+deletion, so every path that ends a project resolves its reservation exactly once. `credit_reserve` locks the workspace's grants
+in a fixed order (expiry, id) with `FOR UPDATE`, re-checks the balance after locking and allocates the earliest-expiring units
+first. Every settle and release entry has a unique key per reservation and grant, so replays are no-ops. The sweeper resolves
+any reservation whose project already has an outcome, as a backstop. Allocation rows keep the grant id, so a reservation stays
+attributable after its grant expires. Starter units come from config; `pnpm credits:grant` is the operator path; billing is M7.
+
+## D-029 — Recipes and Brand Kits are versioned series; projects snapshot them (2026-12-03)
+A preset is a series of immutable rows (`series_id`, `version`); a trigger forbids changing a saved version. Editing inserts
+version N+1 with compare-and-swap on the latest version (409 `*.version_conflict`), and archive/restore applies to the whole
+series. A project stores the exact version id plus a snapshot (`recipe_snapshot.recipe`, `brand_kit_snapshot`), and the worker
+reads only the snapshot. A preset change therefore never alters an existing project, clip or export. A kit is applied to an
+existing clip only explicitly, through the editor's `caption.set_style` operation, which creates a new revision.
+
+## D-030 — Membership rules: admins manage members, only owners touch ownership (2026-12-03)
+Roles are owner > admin > editor > viewer. Admins add, re-role and remove editors/viewers/admins. Only an owner can grant,
+change or remove the owner role. Anyone can leave. Every change locks the workspace's memberships and refuses to leave the
+workspace without an owner (409 `member.last_owner`). Members are added by the email of an existing account; invitations wait
+for an email provider.
+
+## D-031 — Viewer downloads are a visible workspace setting (2026-12-03)
+`organizations.settings.viewer_downloads` defaults to true, and admins can switch it off. When it is off, viewers still see
+exports but get no signed links (`download_restricted: true`), on both the clip and the workspace export lists. The settings page
+states the current policy in words. Editors and above can always download.

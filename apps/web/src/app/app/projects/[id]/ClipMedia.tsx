@@ -24,6 +24,7 @@ interface Export {
   reused_from: string | null;
   created_at: string;
   downloads: { mp4: Link; srt: Link | null; vtt: Link | null } | null;
+  download_restricted?: boolean;
 }
 
 const ACTIVE = ["QUEUED", "RENDERING", "VALIDATING"];
@@ -152,6 +153,7 @@ export function ClipExports({ clipId, canEdit, revision }: { clipId: string; can
                   )}
                 </span>
               )}
+              {e.download_restricted && <span className="sub">Download restricted by workspace policy</span>}
               {canEdit && ACTIVE.includes(e.state) && (
                 <button className="btn" onClick={() => cancel(e.id)}>
                   Cancel

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { Deps } from "../app.js";
 import { createSession, destroySession, hashPassword, requireUser, timingDummy, verifyPassword } from "../auth.js";
+import { createWorkspace } from "../credits.js";
 import { AppError, conflict } from "../errors.js";
 
 const email = { type: "string", minLength: 3, maxLength: 254, pattern: "^[^\\s@]+@[^\\s@]+$" } as const;
@@ -40,8 +41,7 @@ export async function authRoutes(app: FastifyInstance, { sql, cfg }: Deps) {
           INSERT INTO users (email, display_name, password_hash) VALUES (${mail}, ${name}, ${hash})
           ON CONFLICT (email) DO NOTHING RETURNING id`;
         if (!u) return null;
-        const [org] = await tx`INSERT INTO organizations (name) VALUES (${req.body.workspace_name?.trim() || `${name}'s workspace`}) RETURNING id`;
-        await tx`INSERT INTO memberships (organization_id, user_id, role) VALUES (${org!.id}, ${u.id}, 'owner')`;
+        const org = await createWorkspace(tx, cfg, req.body.workspace_name?.trim() || `${name}'s workspace`, u.id);
         await tx`INSERT INTO audit_events (organization_id, actor_id, action) VALUES (${org!.id}, ${u.id}, 'user.signup')`;
         return { userId: u.id as string };
       });

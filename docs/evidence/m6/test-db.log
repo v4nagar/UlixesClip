@@ -1,0 +1,40 @@
+
+> ulixesclip@ test:db D:\UlixesClip
+> pnpm --filter @ulixes/db test:db && pnpm --filter @ulixes/api test:db && node scripts/run-py.mjs -m pytest workers/media/tests/test_probe_job.py workers/media/tests/test_analyze_job.py workers/media/tests/test_reliability.py -q -rs
+
+
+> @ulixes/db@0.1.0 test:db D:\UlixesClip\packages\db
+> node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mD:/UlixesClip/packages/db[39m
+
+ [32m✓[39m test/integration/schema.test.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 689[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m6 passed[39m[22m[90m (6)[39m
+[2m   Start at [22m 11:47:20
+[2m   Duration [22m 1.68s[2m (transform 135ms, setup 0ms, collect 182ms, tests 689ms, environment 0ms, prepare 254ms)[22m
+
+
+> @ulixes/api@0.1.0 test:db D:\UlixesClip\apps\api
+> node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration
+
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mD:/UlixesClip/apps/api[39m
+
+ [32m✓[39m test/integration/api.test.ts [2m([22m[2m29 tests[22m[2m)[22m[33m 6601[2mms[22m[39m
+   [33m[2m✓[22m[39m previews and exports[2m > [22mcreates exports of an exact revision, lists, downloads, cancels; enforces roles and tenancy [33m 303[2mms[22m[39m
+   [33m[2m✓[22m[39m EDIT-01 / EDIT-02 reversible editor[2m > [22mEDIT-01: two edits on the same base revision — exactly one wins, the other gets 409 with the current revision [33m 321[2mms[22m[39m
+   [33m[2m✓[22m[39m EDIT-01 / EDIT-02 reversible editor[2m > [22mEDIT-02: correction, cut, reorder, crop, style, gain; undo/redo/restore as new revisions; validation errors [33m 330[2mms[22m[39m
+   [33m[2m✓[22m[39m AUTH-01 / AUTH-02 sweep over every route[2m > [22manother tenant gets a non-disclosing 404 and a viewer cannot write, on every route that takes an id [33m 391[2mms[22m[39m
+   [33m[2m✓[22m[39m M6 credit accounting[2m > [22mrefuses work beyond the balance without creating anything; concurrent submissions never overspend [33m 356[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m29 passed[39m[22m[90m (29)[39m
+[2m   Start at [22m 11:47:24
+[2m   Duration [22m 8.94s[2m (transform 662ms, setup 0ms, collect 1.52s, tests 6.60s, environment 0ms, prepare 268ms)[22m
+
+.........................                                                [100%]
+25 passed in 130.04s (0:02:10)
+test:db exit 0

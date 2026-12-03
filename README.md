@@ -13,7 +13,9 @@ that you can correct, trim, reorder, reframe and export — running entirely on 
 
 | Area | Status |
 |---|---|
-| Accounts, workspaces, roles (owner/editor/viewer), tenant isolation | Local, real |
+| Accounts, workspaces, members and roles (owner/admin/editor/viewer), tenant isolation | Local, real (members are added by email if they already have an account) |
+| Recipes (saved settings) and Brand Kits (caption style), versioned | Local, real |
+| Processing units (credits): reserve, charge, return, expiry, usage page | Local policy, real. No billing |
 | Resumable multipart upload, ffprobe validation, proxy + thumbnail | Local, real (FFmpeg) |
 | Speech recognition | Local, real ([faster-whisper](https://github.com/SYSTRAN/faster-whisper) on CPU; model downloaded once) |
 | Clip suggestions | Local rule-based baseline. **Model-assisted curation is implemented but was never run live** (needs `ANTHROPIC_API_KEY`, optional extra) |
@@ -21,7 +23,7 @@ that you can correct, trim, reorder, reframe and export — running entirely on 
 | Editor: word corrections, cut, trim, reorder, crop, undo/redo, conflict-safe saves | Local, real |
 | Retention, deletion, crash recovery, cleanup sweeper | Local, real |
 | Object storage | Local filesystem behind signed URLs. The S3 driver settings exist but S3/MinIO/R2 was **not tested** |
-| Email (verification, invites), billing, social publishing, SSO | **Not implemented** |
+| Email (verification, invites), billing/payments, social publishing, SSO | **Not implemented** |
 
 ## Layout
 
@@ -167,6 +169,7 @@ All settings have working local defaults in [.env.example](.env.example). The on
 | `SWEEP_INTERVAL_SECONDS` | `600` | How often the worker runs the retention/cleanup sweep (`0` disables; run `pnpm sweep` by hand instead) |
 | `MAX_SOURCE_BYTES` / `MAX_SOURCE_DURATION_US` | 5 GiB / 2 h | Upload limits |
 | `UPLOAD_PART_BYTES` | 8 MiB | Multipart part size |
+| `STARTER_CREDIT_UNITS` / `STARTER_CREDIT_DAYS` | `120` / `365` | Processing units every new workspace gets, and how long they last. 1 unit = 1 started minute processed. `0` gives none |
 
 ## Stopping and cleaning up
 

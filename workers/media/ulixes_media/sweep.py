@@ -5,7 +5,8 @@ Soft deletion removes access immediately (API/DB); this sweeper does what must h
 1. expire upload sessions past their TTL (asset -> DELETED/upload_expired) and remove multipart staging
    directories that no open session owns;
 2. delete sources past `retention_until` (deletion_reason 'retention') and settle what depended on them;
-3. finish projects stuck in CANCEL_REQUESTED once no job for them is running;
+3. finish projects stuck in CANCEL_REQUESTED once no job for them is running, and settle/release credit reservations
+   whose project already has an outcome;
 4. purge bytes: deleted projects (clip previews, exports), deleted sources (original/proxy/thumbnail; transcripts too
    once no live project uses the source), FAILED/CANCELED exports, superseded preview renders, orphaned `.work-*`
    directories of jobs that are no longer running, and object directories with no database row.
@@ -64,6 +65,7 @@ def sweep(cfg: Config, conn: psycopg.Connection, *, grace_s: float = 3600.0) -> 
         _expire_uploads(cfg, conn, counts)
         _expire_sources(conn, counts)
         _finish_stuck_cancels(conn, counts, grace_s)
+        _reconcile_credits(conn, counts)
         _purge(cfg, conn, counts, grace_s)
         if counts:
             log.info("sweep: %s", counts)
@@ -123,6 +125,23 @@ def _finish_stuck_cancels(conn: psycopg.Connection, counts: dict[str, int], grac
                         (r["organization_id"], r["id"]))
         if rows:
             counts["stuck_cancels_finished"] = len(rows)
+
+
+def _reconcile_credits(conn: psycopg.Connection, counts: dict[str, int]) -> None:
+    """Backstop for the projects_credit_outcome trigger: a reservation still 'reserved' whose project already reached
+    an outcome is settled or released now (credit_resolve is exactly-once, so this can never double-charge)."""
+    with conn.transaction(), conn.cursor() as cur:
+        rows = cur.execute(
+            """SELECT r.organization_id, r.id,
+                      CASE WHEN p.state IN ('PREVIEWING', 'READY') THEN 'settled' ELSE 'released' END AS outcome
+               FROM credit_reservations r JOIN projects p ON p.organization_id = r.organization_id AND p.reservation_id = r.id
+               WHERE r.state = 'reserved'
+                 AND (p.state IN ('PREVIEWING', 'READY', 'FAILED', 'CANCELED', 'DELETED') OR p.deleted_at IS NOT NULL)""").fetchall()
+        n = 0
+        for r in rows:
+            n += bool(cur.execute("SELECT credit_resolve(%s, %s, %s) AS changed", (r["organization_id"], r["id"], r["outcome"])).fetchone()["changed"])
+        if n:
+            counts["credit_reservations_reconciled"] = n
 
 
 # ---------------------------------------------------------------- bytes

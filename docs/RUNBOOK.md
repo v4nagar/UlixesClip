@@ -92,6 +92,29 @@ pnpm sweep
 It prints counts such as `{'projects_purged': 1, 'clip_dirs_removed': 6, ...}`. An empty `{}` means nothing to do, or
 another sweeper is running (only one runs at a time).
 
+## Processing units (credits)
+
+Each project reserves `max(1, ceil(minutes))` units when it is created. They are charged when analysis succeeds and returned
+if it fails, is canceled or the project is deleted first. A workspace with too few units gets `403 credits.insufficient` with the
+required and available counts. Check balances on Settings → Usage, or:
+
+```powershell
+pnpm db:sql "SELECT o.name, credit_available(o.id) AS available FROM organizations o"
+```
+
+Give a workspace more units (expire after 365 days unless you pass a day count):
+
+```powershell
+pnpm credits:grant <workspace-id> 60 90
+```
+
+A reservation should never stay `reserved` once its project has finished. The sweeper resolves any that do and reports
+`credit_reservations_reconciled`. A non-zero count means some path missed the trigger and is worth investigating:
+
+```powershell
+pnpm db:sql "SELECT r.id, r.state, p.state AS project FROM credit_reservations r JOIN projects p ON p.id = r.resource_id WHERE r.state = 'reserved'"
+```
+
 ## Back up and restore (local)
 
 The whole local state is the `.data` directory: `postgres/` (database cluster) and `objects/` (media). Both must come from

@@ -12,7 +12,8 @@ Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last upd
 | M3 Previews, captions, exports | verified | Gate met: downloaded MP4/SRT/VTT checked independently with ffprobe/ffmpeg (frame count = plan, duration, H.264 yuv420p 1080×1920, AAC 48 kHz, A/V ≤ 80 ms, full decode, cues on the output clock, export revision pinned). Automatic face framing is verified on a still-photo fixture only; real human footage is still needed. |
 | M4 Reversible editor | verified | Gate met: live journey correction → cut → reorder → crop → undo ×2 → redo → reload → preview of the latest revision → export of that revision while another edit lands; the downloaded MP4/SRT match the exported revision. Concurrent edits on one base: one saved, one 409 (API test, live script, browser). |
 | M5 Core reliability and local release | verified | Gate met: a fresh clone installed, migrated and passed `pnpm check` + `pnpm test:db` by following the README alone (one defect found and fixed: paths with spaces). The real-media browser journey passed steps 1–9 on the TTS fixture; human speech remains unverified. Crash, retry, cancel, delete, retention and tenant tests run against a real worker process and real Postgres. External integrations are labelled in the README (model curation, S3, email: not run). |
-| M6–M8 | not_started | |
+| M6 Workspace product features | verified | Gate met: two workspaces operate independently (API test over presets, members, balances, exports); editing a Recipe or Brand Kit never changes existing projects, clips or exports (project snapshot + exact version reference; verified in API tests and live in the browser); concurrent accounting tests pass (10 parallel creates against 3 units → exactly 3). Recipes, Brand Kits (caption style), owner/admin/editor/viewer members, viewer-download policy, usage page and transactional credit reservations are live. Collections were not needed and were not built. |
+| M7–M8 | not_started | |
 
 ## Environment
 Windows 10, i5-6300U 4 threads, 16 GB RAM, no GPU. Node 24.22.1, pnpm 10.34.3, Python 3.13.7,
@@ -43,6 +44,8 @@ See [DECISIONS.md](DECISIONS.md) D-002.
 | Worker (M4) on real Postgres: preview render for a revision edited mid-render is discarded (never replaces newer), old queued revisions skipped, newest becomes the preview; a failed preview of an edit keeps the last good render | `pnpm test:db` | 2 passed (17 total) |
 | API integration (M5): AUTH-01/AUTH-02 sweep over every `/v1` route with an id from the route inventory (other workspace 404 without leaks, viewer 403 on writes); source deletion (409 `source.deleted` on edit/export, exports stay downloadable, dependents settled, uploads in progress refused); `/ready` queue metrics | `pnpm test:db` | 3 passed (21 total) |
 | Worker (M5) with real worker processes killed by `ULIXES_FAULT`: export/preview/analysis crash after publish converges to one output and one event; cancel while the worker is dead; lost final attempt settles the project; retention expiry; abandoned uploads, orphan/work/superseded-preview cleanup; stuck cancel; advisory lock | `pnpm test:db` | 8 passed (25 total, no skips) |
+| API integration (M6): Recipes/Brand Kits versions, CAS conflict, archive, snapshot unchanged after edits; members (admin vs owner, last owner), viewer-download policy on clip and workspace export lists; credits (settle/release/replay one ledger entry each, 10 concurrent creates vs 3 units → exactly 3, earliest-expiry first, expired grants attributable); gate: two workspaces operate independently | `pnpm test:db` | 8 new, 29 API total |
+| Worker (M6): `initial_composition` applies a Brand Kit snapshot (style + captions on/off) and keeps defaults without one | `pnpm check` (test:py) | 1 new, 70 total |
 | Typecheck all packages incl. web; production web build | `pnpm check`, `pnpm build:web` | clean |
 
 ## Live stack evidence (2026-12-03)
@@ -136,6 +139,15 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 | URL-01 | not_started | URL import intentionally not built (spec §7: local uploads first) |
 | Others | not_started | |
 
+### M6 live evidence (2026-12-03) — [docs/evidence/m6](evidence/m6/browser-run.md)
+
+- Recipes and Brand Kits: create, edit (new version), history, archive/restore; pickers on the create page with a unit estimate.
+- Snapshot gate in the browser: a project made on kit v1 keeps v1 (caption fill #FFE600) after the kit is edited to v2; applying v2 from
+  the editor saves a new clip revision; the export of that revision has green burned captions (frame extracted from the downloaded MP4).
+- Credits: 45 s → 1 unit, 93 s → 2 units; reserved at creation, charged when analysis succeeds; usage page shows 117 of 120.
+- Members: add an existing account, last-owner protection; viewer downloads switch with the policy stated in words.
+- `pnpm check` and `pnpm test:db` logs: [pnpm-check.log](evidence/m6/pnpm-check.log), [test-db.log](evidence/m6/test-db.log).
+
 ## Known gaps / limitations
 - Automatic framing (YuNet, largest face per shot, step keyframes) is tested on a still public-domain portrait and synthetic shots; it is untested on
   real talking-head footage and never claims to pick the active speaker. The TTS fixture has no faces, so live projects use the fit fallback.
@@ -158,7 +170,13 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 - Only one worker process was run during the M5 tests; several workers are supported by `SKIP LOCKED` but were not load-tested.
 - Login throttling is in-process memory only (single API instance).
 - No SSE; the documented polling endpoint `GET /v1/projects/:id/events` is used.
-- Credit reservation is not enforced yet (M6). The 2-per-workspace analysis limit is enforced in the job claim.
+- Credits are a local policy (`local-dev-1`): new workspaces get 120 starter units for 365 days; more units come only from `pnpm credits:grant`.
+  There is no billing, purchase or plan logic (M7).
+- Brand Kits cover caption style only, with the one bundled font. Logos, overlays, intro/outro and custom font uploads are not built.
+- Members can be added only if they already have an account; email invitations need an email provider (not configured).
+- Collections/folders were not built; projects are a flat, searchable list per workspace.
+- A Recipe or Brand Kit is applied when a project is created (or a kit from the editor); changing the default for already-made clips is
+  deliberately not possible.
 - Stopping `pnpm dev:api` from some Windows shells can leave the `tsx` child running; kill it if port 4000 stays busy.
 
 ## External integrations (honest labels)
@@ -167,8 +185,9 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 | faster-whisper ASR (local) | real, verified on synthetic speech only |
 | Model-assisted curation (Claude API) | implemented, fake-client tests only; **never run live** (no API key) |
 | S3-compatible storage | settings exist; **not tested** — local filesystem driver used everywhere |
-| Email (verification, invites), billing/credits, social publishing, URL import, SSO | **not implemented** |
+| Credits | local policy, real and tested (reservations in Postgres); **no billing or payment provider** |
+| Email (verification, invites), billing, social publishing, URL import, SSO | **not implemented** |
 
 ## Next step
 Level A (local) is complete. Still wanted before relying on accuracy claims: licensed human-speech recordings (EN + HI) to close ASR-01
-and real talking-head footage for automatic framing. M6 (credits/billing) and later are not started.
+and real talking-head footage for automatic framing. M6 (workspace features, local credits) is done; M7 and later are not started.

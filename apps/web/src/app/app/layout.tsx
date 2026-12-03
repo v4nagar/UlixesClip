@@ -10,6 +10,10 @@ import { SessionCtx } from "@/lib/session";
 const NAV = [
   { href: "/app/projects", label: "Projects" },
   { href: "/app/create", label: "New project" },
+  { href: "/app/exports", label: "Exports" },
+  { href: "/app/recipes", label: "Recipes" },
+  { href: "/app/brand-kits", label: "Brand kits" },
+  { href: "/app/settings", label: "Settings" },
 ];
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -45,6 +49,23 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           <div className="alert bad">{error}</div>
           <button className="btn" onClick={() => (setError(null), load())}>
             Retry
+          </button>
+        </div>
+      </main>
+    );
+  if (me && me.workspaces.length === 0)
+    return (
+      <main className="auth">
+        <div className="card stack">
+          <div className="alert info">You're not a member of any workspace. Ask a workspace admin to add you.</div>
+          <button
+            className="btn"
+            onClick={async () => {
+              await api("POST", "/v1/auth/logout").catch(() => {});
+              router.replace("/login");
+            }}
+          >
+            Sign out
           </button>
         </div>
       </main>

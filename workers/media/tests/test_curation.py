@@ -186,3 +186,16 @@ def test_api_errors_become_unavailable(fake):
     fake([FakeAnthropic.APIConnectionError("down")])
     with pytest.raises(curation_model.Unavailable):
         curation_model.generate(make_words(TALK), min_us=8 * S, max_us=20 * S, interval=(0, 60 * S))
+
+
+def test_initial_composition_applies_the_brand_kit_snapshot():
+    brand = {"id": "k", "version": 3, "style": {"captions_enabled": False, "caption": {
+        "font_asset_id": "default-sans", "font_size_px": 72, "fill": "#FFE600", "outline": "#111111",
+        "safe_margin_x_px": 60, "safe_margin_y_px": 200}}}
+    doc = initial_composition(asset_id="a", transcript_version_id="t", aspect="9:16", fps_num=30, fps_den=1,
+                              start_us=0, end_us=20_000_000, asset_duration_us=60_000_000, brand=brand)
+    assert doc["captions"]["enabled"] is False
+    assert doc["captions"]["style"] == brand["style"]["caption"]
+    plain = initial_composition(asset_id="a", transcript_version_id="t", aspect="9:16", fps_num=30, fps_den=1,
+                                start_us=0, end_us=20_000_000, asset_duration_us=60_000_000, brand=None)
+    assert plain["captions"]["enabled"] is True and plain["captions"]["style"]["fill"] == "#FFFFFF"

@@ -40,7 +40,7 @@ def asr() -> AsrProvider:
 
 def _load(conn: psycopg.Connection, job: Job) -> dict[str, Any] | None:
     return conn.execute(
-        """SELECT p.id, p.state, p.deleted_at, p.source_start_us, p.source_end_us, p.recipe_snapshot,
+        """SELECT p.id, p.state, p.deleted_at, p.source_start_us, p.source_end_us, p.recipe_snapshot, p.brand_kit_snapshot,
                   a.id AS asset_id, a.object_key, a.sha256, a.duration_us, a.has_audio, a.width, a.height, a.state AS asset_state, a.deleted_at AS asset_deleted
            FROM projects p JOIN assets a ON a.organization_id = p.organization_id AND a.id = p.asset_id
            WHERE p.organization_id = %s AND p.id = %s""",
@@ -226,7 +226,7 @@ def handle(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat) -> No
                 s_us, e_us, tracks, framing = framed[rank]
                 comp = initial_composition(asset_id=str(p["asset_id"]), transcript_version_id=str(tv), aspect=recipe["aspect"],
                                            fps_num=30, fps_den=1, start_us=s_us, end_us=e_us, asset_duration_us=p["duration_us"],
-                                           crop_tracks=tracks)
+                                           crop_tracks=tracks, brand=p["brand_kit_snapshot"])
                 clip_id = cur.execute(
                     """INSERT INTO clips (organization_id, project_id, title, rank, score, score_method, explanation,
                            source_start_us, source_end_us, score_details, transcript_version_id)

@@ -26,7 +26,9 @@ interface Detail {
     stage_detail: { stage?: string; previews_failed?: number; clip_count?: number; method?: string; language?: string; words?: number; message?: string; note?: string } | null;
     source_start_us: number;
     source_end_us: number;
-    recipe_snapshot: { language: string; clip_min_s: number; clip_max_s: number; aspect: string; prompt?: string };
+    recipe_snapshot: { language: string; clip_min_s: number; clip_max_s: number; aspect: string; prompt?: string; recipe?: { name: string; version: number } };
+    brand_kit_snapshot: { name: string; version: number } | null;
+    charge: { units: number; state: "reserved" | "settled" | "released" } | null;
     created_at: string;
   };
   asset: {
@@ -317,6 +319,24 @@ export default function ProjectPage() {
           {p.state === "FAILED" && <div className="alert bad">{p.failure?.message ?? analyze?.error?.message ?? "Processing failed."}</div>}
           {p.state === "CANCELED" && <div className="alert info">Processing was canceled.</div>}
           <dl className="sub" style={{ margin: 0, display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 12px" }}>
+            {p.recipe_snapshot.recipe && (
+              <>
+                <dt>Recipe</dt>
+                <dd style={{ margin: 0 }}>
+                  {p.recipe_snapshot.recipe.name} (v{p.recipe_snapshot.recipe.version})
+                </dd>
+              </>
+            )}
+            <dt>Brand kit</dt>
+            <dd style={{ margin: 0 }}>{p.brand_kit_snapshot ? `${p.brand_kit_snapshot.name} (v${p.brand_kit_snapshot.version})` : "Default captions"}</dd>
+            {p.charge && (
+              <>
+                <dt>Units</dt>
+                <dd style={{ margin: 0 }}>
+                  {p.charge.units} · {{ reserved: "reserved while processing", settled: "charged", released: "returned (not charged)" }[p.charge.state]}
+                </dd>
+              </>
+            )}
             <dt>Language</dt>
             <dd style={{ margin: 0 }}>{p.recipe_snapshot.language}</dd>
             <dt>Clip length</dt>

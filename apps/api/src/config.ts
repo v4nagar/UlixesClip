@@ -26,6 +26,9 @@ export interface Config {
     uploadSessionTtlHours: number;
     /** Days an uploaded source is kept before the sweeper deletes it (spec default 30). */
     sourceRetentionDays: number;
+    /** Units granted to every new workspace (local credit policy; 0 = none). */
+    starterCreditUnits: number;
+    starterCreditDays: number;
   };
 }
 
@@ -64,6 +67,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       downloadUrlTtlSeconds: 15 * 60,
       uploadSessionTtlHours: 24,
       sourceRetentionDays: Math.max(1, Number(env.SOURCE_RETENTION_DAYS ?? 30)),
+      starterCreditUnits: Math.max(0, Math.floor(Number(env.STARTER_CREDIT_UNITS ?? 120))),
+      starterCreditDays: Math.max(1, Number(env.STARTER_CREDIT_DAYS ?? 365)),
     },
   };
 }

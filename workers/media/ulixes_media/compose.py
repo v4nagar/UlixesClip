@@ -33,8 +33,13 @@ def padded_bounds(words: Sequence[dict[str, Any]], first: int, last: int, interv
 def initial_composition(
     *, asset_id: str, transcript_version_id: str, aspect: str, fps_num: int, fps_den: int,
     start_us: int, end_us: int, asset_duration_us: int, crop_tracks: list[dict[str, Any]] | None = None,
+    brand: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """`brand` is the project's Brand Kit snapshot ({style: {captions_enabled, caption}}); without one the defaults apply."""
     w, h = CANVAS[aspect]
+    kit = (brand or {}).get("style") or {}
+    style = {**DEFAULT_STYLE, **(kit.get("caption") or {})}
+    captions_on = kit.get("captions_enabled", True)
     doc = {
         "schema_version": 1,
         "revision": 1,
@@ -42,7 +47,7 @@ def initial_composition(
         "transcript_version_id": transcript_version_id,
         "canvas": {"width": w, "height": h, "fps_num": fps_num, "fps_den": fps_den},
         "spans": [{"id": "span-1", "source_start_us": start_us, "source_end_us": end_us}],
-        "captions": {"enabled": True, "overrides": {}, "style": dict(DEFAULT_STYLE)},
+        "captions": {"enabled": bool(captions_on), "overrides": {}, "style": style},
         # No crop track = documented fit/letterbox fallback (reframe.py).
         "crop_tracks": crop_tracks or [],
         "overlays": [],

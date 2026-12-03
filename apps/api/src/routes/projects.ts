@@ -2,7 +2,8 @@ import type { FastifyInstance } from "fastify";
 import type { Sql } from "postgres";
 import type { Deps } from "../app.js";
 import { requireOrg } from "../auth.js";
-import { conflict, invalid, notFound } from "../errors.js";
+import { chargeUnits } from "../credits.js";
+import { AppError, conflict, invalid, notFound } from "../errors.js";
 import { cancelPendingClipJobs, cancelPendingJobs, emit, enqueueJob } from "../events.js";
 import { idempotencyKey, withIdempotency } from "../idempotency.js";
 import { decodeCursor, encodeCursor, pageLimit } from "../pagination.js";
@@ -11,6 +12,7 @@ import type { LocalStorage } from "../storage.js";
 const uuid = { type: "string", pattern: "^[0-9a-f-]{36}$" } as const;
 const idParams = { type: "object", properties: { id: uuid } } as const;
 const TERMINAL = ["CANCELED", "FAILED", "DELETED", "READY"];
+const fmtMinutes = (us: number) => { const s = Math.round(us / 1e6); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
 export const RECIPE_SCHEMA = {
   type: "object",
@@ -31,7 +33,10 @@ interface ProjectBody {
   title?: string;
   source_start_us?: number;
   source_end_us?: number;
-  recipe: { language: string; clip_min_s: number; clip_max_s: number; aspect: string; max_clips?: number; prompt?: string };
+  recipe?: { language: string; clip_min_s: number; clip_max_s: number; aspect: string; max_clips?: number; prompt?: string };
+  /** A saved Recipe version (instead of `recipe`). The project keeps a snapshot, so later edits to the Recipe don't affect it. */
+  recipe_id?: string;
+  brand_kit_id?: string;
 }
 
 /** Signed playback/thumbnail URLs for a READY asset. Issued only after tenant authorization. */
@@ -85,13 +90,16 @@ export async function projectRoutes(app: FastifyInstance, { sql, cfg, storage }:
         body: {
           type: "object",
           additionalProperties: false,
-          required: ["asset_id", "recipe"],
+          required: ["asset_id"],
+          oneOf: [{ required: ["recipe"] }, { required: ["recipe_id"] }],
           properties: {
             asset_id: uuid,
             title: { type: "string", maxLength: 200 },
             source_start_us: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
             source_end_us: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
             recipe: RECIPE_SCHEMA,
+            recipe_id: uuid,
+            brand_kit_id: uuid,
           },
         },
       },
@@ -99,7 +107,7 @@ export async function projectRoutes(app: FastifyInstance, { sql, cfg, storage }:
     async (req, reply) => {
       const { orgId } = req.membership!;
       const b = req.body;
-      if (b.recipe.clip_min_s > b.recipe.clip_max_s) throw invalid("recipe.duration_range", "Minimum clip length must not exceed maximum.");
+      if (b.recipe && b.recipe.clip_min_s > b.recipe.clip_max_s) throw invalid("recipe.duration_range", "Minimum clip length must not exceed maximum.");
       const r = await withIdempotency(
         sql,
         { orgId, actorId: req.user!.id, operation: "project.create", key: idempotencyKey(req), body: b, status: 201 },
@@ -114,12 +122,42 @@ export async function projectRoutes(app: FastifyInstance, { sql, cfg, storage }:
           if (end <= start || end > a.duration_us)
             throw invalid("project.interval", "Selected range must be inside the video and have positive length.", { duration_us: a.duration_us });
           if (end - start > cfg.limits.maxSourceDurationUs) throw invalid("project.too_long", "Selected range exceeds the maximum processing duration.");
-          const recipe = { version: 1, max_clips: 10, ...b.recipe };
+          // Saved presets are referenced by exact version and copied into the project (snapshot), so changing or
+          // archiving them later never alters this project. Archived presets cannot start new projects.
+          let params = b.recipe as Record<string, unknown> | undefined;
+          let recipeRef: Record<string, unknown> | null = null;
+          if (b.recipe_id) {
+            const [r] = await tx`SELECT id, series_id, name, version, params FROM recipes
+                                 WHERE organization_id = ${orgId} AND id = ${b.recipe_id} AND deleted_at IS NULL`;
+            if (!r) throw notFound("recipe");
+            params = r.params;
+            recipeRef = { id: r.id, series_id: r.series_id, name: r.name, version: r.version };
+          }
+          let kit: Record<string, unknown> | null = null;
+          if (b.brand_kit_id) {
+            const [k] = await tx`SELECT id, series_id, name, version, style FROM brand_kits
+                                 WHERE organization_id = ${orgId} AND id = ${b.brand_kit_id} AND deleted_at IS NULL`;
+            if (!k) throw notFound("brand kit");
+            kit = { id: k.id, series_id: k.series_id, name: k.name, version: k.version, style: k.style };
+          }
+          const recipe = { version: 1, max_clips: 10, ...params, ...(recipeRef ? { recipe: recipeRef } : {}) };
           const title = b.title?.trim() || a.original_filename.replace(/\.[^.]+$/, "");
+          const units = chargeUnits(end - start);
           const [p] = await tx`
-            INSERT INTO projects (organization_id, asset_id, title, state, source_start_us, source_end_us, recipe_snapshot, created_by)
-            VALUES (${orgId}, ${a.id}, ${title}, 'QUEUED', ${start}, ${end}, ${tx.json(recipe)}, ${req.user!.id})
-            RETURNING id, title, state, source_start_us, source_end_us, recipe_snapshot, created_at`;
+            INSERT INTO projects (organization_id, asset_id, title, state, source_start_us, source_end_us, recipe_snapshot, created_by,
+                                  recipe_id, brand_kit_id, brand_kit_snapshot, charge_units)
+            VALUES (${orgId}, ${a.id}, ${title}, 'QUEUED', ${start}, ${end}, ${tx.json(recipe as never)}, ${req.user!.id},
+                    ${b.recipe_id ?? null}, ${b.brand_kit_id ?? null}, ${kit ? tx.json(kit as never) : null}, ${units})
+            RETURNING id, title, state, source_start_us, source_end_us, recipe_snapshot, brand_kit_snapshot, charge_units, created_at`;
+          // Reserve in the same transaction as the project and its job: either all exist or none do.
+          const [res] = await tx`SELECT credit_reserve(${orgId}, ${"project.analyze:" + p!.id}, ${units}, 'project', ${p!.id}) AS id`;
+          if (!res!.id) {
+            const [bal] = await tx`SELECT credit_available(${orgId})::int AS available`;
+            throw new AppError(403, "credits.insufficient",
+              `Processing this ${fmtMinutes(end - start)} range needs ${units} unit${units === 1 ? "" : "s"}; ${bal!.available} available.`,
+              { required: units, available: bal!.available });
+          }
+          await tx`UPDATE projects SET reservation_id = ${res!.id} WHERE organization_id = ${orgId} AND id = ${p!.id}`;
           const job = await enqueueJob(tx, {
             orgId,
             operationId: `project.analyze:${p!.id}`,
@@ -164,8 +202,11 @@ export async function projectRoutes(app: FastifyInstance, { sql, cfg, storage }:
   app.get<{ Params: { id: string } }>("/v1/projects/:id", { preHandler: requireOrg(sql), schema: { params: idParams } }, async (req) => {
     const { orgId } = req.membership!;
     const [p] = await sql`
-      SELECT id, asset_id, title, state, stage_detail, failure, source_start_us, source_end_us, recipe_snapshot, workflow_id, created_at, updated_at
-      FROM projects WHERE organization_id = ${orgId} AND id = ${req.params.id} AND deleted_at IS NULL`;
+      SELECT p.id, p.asset_id, p.title, p.state, p.stage_detail, p.failure, p.source_start_us, p.source_end_us, p.recipe_snapshot,
+             p.brand_kit_snapshot, p.workflow_id, p.created_at, p.updated_at,
+             CASE WHEN p.charge_units IS NULL THEN NULL ELSE json_build_object('units', p.charge_units, 'state', r.state) END AS charge
+      FROM projects p LEFT JOIN credit_reservations r ON r.organization_id = p.organization_id AND r.id = p.reservation_id
+      WHERE p.organization_id = ${orgId} AND p.id = ${req.params.id} AND p.deleted_at IS NULL`;
     if (!p) throw notFound("project");
     const a = await loadAsset(sql, orgId, p.asset_id);
     const jobs = await sql`

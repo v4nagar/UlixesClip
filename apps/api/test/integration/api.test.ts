@@ -182,6 +182,10 @@ async function readyAsset(c: Client) {
 }
 
 const recipe = { language: "en", clip_min_s: 30, clip_max_s: 60, aspect: "9:16" };
+const brandStyle = {
+  captions_enabled: true,
+  caption: { font_asset_id: "default-sans", font_size_px: 72, fill: "#FFE600", outline: "#111111", safe_margin_x_px: 60, safe_margin_y_px: 200 },
+};
 
 describe("projects", () => {
   it("creates, lists with cursor, shows, cancels and deletes", async () => {
@@ -549,11 +553,13 @@ describe("AUTH-01 / AUTH-02 sweep over every route", () => {
               VALUES (${owner.orgId}, ${clip!.id}, 1, ${sql.json(comp)}, 'h', 'initial')`;
     const exp = (await owner.req("POST", `/v1/clips/${clip!.id}/exports`, {}, { "idempotency-key": key() })).json();
     const [job] = await sql`SELECT id FROM jobs WHERE resource_id = ${exp.id}`;
+    const rec = (await owner.req("POST", "/v1/recipes", { name: "Secret recipe", params: recipe }, { "idempotency-key": key() })).json();
+    const kit = (await owner.req("POST", "/v1/brand-kits", { name: "Secret kit", style: brandStyle }, { "idempotency-key": key() })).json();
     const ids: Record<string, string> = {
       "/v1/assets/:id": assetId, "/v1/uploads/:id": upload.id, "/v1/projects/:id": p.id, "/v1/clips/:id": clip!.id,
-      "/v1/exports/:id": exp.id, "/v1/jobs/:id": job!.id,
+      "/v1/exports/:id": exp.id, "/v1/jobs/:id": job!.id, "/v1/recipes/:id": rec.id, "/v1/brand-kits/:id": kit.id,
     };
-    const secrets = [assetId, upload.id, clip!.id, exp.id, "Secret title", "Secret explanation", "storage/objects", "object_key"];
+    const secrets = [assetId, upload.id, clip!.id, exp.id, rec.series_id, kit.series_id, "Secret title", "Secret explanation", "Secret recipe", "Secret kit", "storage/objects", "object_key"];
     const vEmail = (viewer as unknown as { email: string }).email;
     expect((await owner.req("POST", "/v1/orgs/current/members", { email: vEmail, role: "viewer" })).statusCode).toBe(201);
     viewer.orgId = owner.orgId;
@@ -566,6 +572,8 @@ describe("AUTH-01 / AUTH-02 sweep over every route", () => {
       "POST /v1/clips/:id/restore": { operation_id: "op-sweep-0002", base_revision: 1, revision: 1 },
       "POST /v1/clips/:id/exports": {},
       "POST /v1/uploads/:id/parts": { part_numbers: [1] },
+      "POST /v1/recipes/:id/versions": { base_version: 1, params: recipe },
+      "POST /v1/brand-kits/:id/versions": { base_version: 1, style: brandStyle },
     };
     const checked: string[] = [];
     for (const r of withId) {
@@ -692,5 +700,256 @@ describe("signed media URLs", () => {
     expect((await app.inject({ method: "GET", url: path.replace("source", "proxy.mp4") })).statusCode).toBe(403); // signature bound to key
     await c.req("DELETE", `/v1/uploads/${up.id}`);
     expect((await app.inject({ method: "GET", url: path })).statusCode).toBe(404);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------- M6
+
+const usage = async (c: Client) => (await c.req("GET", "/v1/usage")).json();
+const newProject = (c: Client, body: Record<string, unknown>) => c.req("POST", "/v1/projects", body, { "idempotency-key": key() });
+
+describe("M6 Recipes and Brand Kits", () => {
+  it("versions presets with compare-and-swap; projects keep their snapshot when a preset changes or is archived", async () => {
+    const c = await signup();
+    const assetId = await readyAsset(c);
+    const created = await c.req("POST", "/v1/recipes", { name: "Podcast shorts", params: { ...recipe, prompt: "money" } }, { "idempotency-key": key() });
+    expect(created.statusCode, created.body).toBe(201);
+    const v1 = created.json();
+    expect(v1).toMatchObject({ name: "Podcast shorts", version: 1 });
+
+    const p1 = (await newProject(c, { asset_id: assetId, recipe_id: v1.id })).json();
+    expect(p1.recipe_snapshot).toMatchObject({ ...recipe, prompt: "money", recipe: { id: v1.id, name: "Podcast shorts", version: 1 } });
+
+    const v2 = await c.req("POST", `/v1/recipes/${v1.id}/versions`, { base_version: 1, params: { ...recipe, aspect: "1:1" } }, { "idempotency-key": key() });
+    expect(v2.statusCode, v2.body).toBe(201);
+    expect(v2.json()).toMatchObject({ version: 2, name: "Podcast shorts", series_id: v1.series_id });
+    const stale = await c.req("POST", `/v1/recipes/${v1.id}/versions`, { base_version: 1, params: recipe }, { "idempotency-key": key() });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toMatchObject({ code: "recipes.version_conflict", details: { current_version: 2 } });
+    const badRange = await c.req("POST", "/v1/recipes", { name: "x", params: { ...recipe, clip_min_s: 90, clip_max_s: 30 } }, { "idempotency-key": key() });
+    expect(badRange.json().code).toBe("recipe.duration_range");
+
+    // The list shows the latest version per series; the detail shows the history and usage.
+    const list = (await c.req("GET", "/v1/recipes")).json().items;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ version: 2, version_count: 2 });
+    const detail = (await c.req("GET", `/v1/recipes/${v1.id}`)).json();
+    expect(detail.versions.map((v: { version: number }) => v.version)).toEqual([2, 1]);
+    expect(detail.project_count).toBe(1);
+
+    // The project made with v1 is unchanged by v2 and by archiving; archived presets cannot start new projects.
+    expect((await c.req("POST", `/v1/recipes/${v1.id}/archive`)).json().archived).toBe(true);
+    expect((await c.req("GET", "/v1/recipes")).json().items).toHaveLength(0);
+    expect((await c.req("GET", "/v1/recipes?archived=true")).json().items).toHaveLength(1);
+    expect((await newProject(c, { asset_id: assetId, recipe_id: v2.json().id })).statusCode).toBe(404);
+    const again = (await c.req("GET", `/v1/projects/${p1.id}`)).json();
+    expect(again.project.recipe_snapshot).toMatchObject({ aspect: "9:16", prompt: "money", recipe: { version: 1 } });
+    // Versions are immutable in the database too.
+    await expect(sql`UPDATE recipes SET params = '{}'::jsonb WHERE id = ${v1.id}`).rejects.toThrow();
+    expect((await c.req("POST", `/v1/recipes/${v1.id}/restore`)).json().archived).toBe(false);
+    expect((await newProject(c, { asset_id: assetId, recipe_id: v2.json().id })).statusCode).toBe(201);
+  });
+
+  it("brand kits snapshot into projects; viewers can read presets but not change them", async () => {
+    const c = await signup();
+    const viewer = await signup();
+    expect((await c.req("POST", "/v1/orgs/current/members", { email: (viewer as unknown as { email: string }).email, role: "viewer" })).statusCode).toBe(201);
+    viewer.orgId = c.orgId;
+    const assetId = await readyAsset(c);
+    const kit = (await c.req("POST", "/v1/brand-kits", { name: "Yellow", style: brandStyle }, { "idempotency-key": key() })).json();
+    const badFont = await c.req("POST", "/v1/brand-kits", { name: "Comic", style: { ...brandStyle, caption: { ...brandStyle.caption, font_asset_id: "comic-sans" } } }, { "idempotency-key": key() });
+    expect(badFont.statusCode).toBe(400);
+    const p = (await newProject(c, { asset_id: assetId, recipe, brand_kit_id: kit.id })).json();
+    expect(p.brand_kit_snapshot).toMatchObject({ id: kit.id, version: 1, style: brandStyle });
+    await c.req("POST", `/v1/brand-kits/${kit.id}/versions`, { base_version: 1, style: { ...brandStyle, captions_enabled: false } }, { "idempotency-key": key() });
+    expect((await c.req("GET", `/v1/projects/${p.id}`)).json().project.brand_kit_snapshot.style.captions_enabled).toBe(true);
+
+    expect((await viewer.req("GET", "/v1/brand-kits")).json().items).toHaveLength(1);
+    expect((await viewer.req("POST", "/v1/brand-kits", { name: "V", style: brandStyle }, { "idempotency-key": key() })).statusCode).toBe(403);
+    expect((await viewer.req("POST", `/v1/brand-kits/${kit.id}/archive`)).statusCode).toBe(403);
+  });
+});
+
+describe("M6 members, roles and download policy", () => {
+  it("admins manage members; only owners manage ownership; the last owner cannot be removed or demoted", async () => {
+    const owner = await signup();
+    const admin = await signup();
+    const ed = await signup();
+    const email = (c: Client) => (c as unknown as { email: string }).email;
+    const uid = async (c: Client) => (await c.req("GET", "/v1/me")).json().user.id as string;
+    expect((await owner.req("POST", "/v1/orgs/current/members", { email: email(admin), role: "admin" })).statusCode).toBe(201);
+    admin.orgId = owner.orgId;
+    expect((await admin.req("POST", "/v1/orgs/current/members", { email: email(ed), role: "editor" })).statusCode).toBe(201);
+    ed.orgId = owner.orgId;
+    expect((await admin.req("POST", "/v1/orgs/current/members", { email: email(ed), role: "viewer" })).json().code).toBe("member.exists");
+    expect((await admin.req("POST", "/v1/orgs/current/members", { email: "nobody@example.test", role: "viewer" })).statusCode).toBe(404);
+    // Admin: can change non-owners, cannot touch ownership.
+    const [ownerId, adminId, edId] = [await uid(owner), await uid(admin), await uid(ed)];
+    expect((await admin.req("PATCH", `/v1/orgs/current/members/${edId}`, { role: "viewer" })).statusCode).toBe(200);
+    expect((await admin.req("PATCH", `/v1/orgs/current/members/${edId}`, { role: "owner" })).statusCode).toBe(403);
+    expect((await admin.req("PATCH", `/v1/orgs/current/members/${ownerId}`, { role: "editor" })).statusCode).toBe(403);
+    expect((await admin.req("DELETE", `/v1/orgs/current/members/${ownerId}`)).statusCode).toBe(403);
+    expect((await admin.req("POST", "/v1/orgs/current/members", { email: "x@example.test", role: "owner" })).statusCode).toBe(403);
+    // Editors/viewers cannot manage members.
+    expect((await ed.req("PATCH", `/v1/orgs/current/members/${adminId}`, { role: "viewer" })).statusCode).toBe(403);
+    // Last owner protection, then a proper transfer.
+    expect((await owner.req("PATCH", `/v1/orgs/current/members/${ownerId}`, { role: "admin" })).json().code).toBe("member.last_owner");
+    expect((await owner.req("DELETE", `/v1/orgs/current/members/${ownerId}`)).json().code).toBe("member.last_owner");
+    expect((await owner.req("PATCH", `/v1/orgs/current/members/${adminId}`, { role: "owner" })).statusCode).toBe(200);
+    expect((await owner.req("PATCH", `/v1/orgs/current/members/${ownerId}`, { role: "admin" })).statusCode).toBe(200);
+    expect((await admin.req("GET", "/v1/orgs/current")).json().role).toBe("owner");
+    // Anyone can leave; a removed member loses access immediately.
+    expect((await ed.req("DELETE", `/v1/orgs/current/members/${edId}`)).statusCode).toBe(204);
+    expect((await ed.req("GET", "/v1/projects")).statusCode).toBe(404);
+    const roles = (await admin.req("GET", "/v1/orgs/current/members")).json().members.map((m: { role: string }) => m.role).sort();
+    expect(roles).toEqual(["admin", "owner"]);
+    const [a] = await sql`SELECT count(*)::int AS n FROM audit_events WHERE organization_id = ${owner.orgId} AND action LIKE 'member.%'`;
+    expect(a!.n).toBeGreaterThanOrEqual(5);
+  });
+
+  it("viewer downloads are allowed by default and can be turned off by an admin; editors always can", async () => {
+    const owner = await signup();
+    const viewer = await signup();
+    await owner.req("POST", "/v1/orgs/current/members", { email: (viewer as unknown as { email: string }).email, role: "viewer" });
+    viewer.orgId = owner.orgId;
+    const assetId = await readyAsset(owner);
+    const p = (await newProject(owner, { asset_id: assetId, recipe })).json();
+    await sql`UPDATE projects SET state = 'READY' WHERE id = ${p.id}`;
+    const [clip] = await sql`INSERT INTO clips (organization_id, project_id, title, rank, score_method, explanation, source_start_us, source_end_us)
+                             VALUES (${owner.orgId}, ${p.id}, 'C', 0, 'baseline-v1', 'e', 0, 1000000) RETURNING id`;
+    const { fixturesDir } = await import("@ulixes/contracts");
+    const { readFileSync } = await import("node:fs");
+    const comp = { ...JSON.parse(readFileSync(join(fixturesDir, "compositions/two-span.json"), "utf8")), revision: 1 };
+    await sql`INSERT INTO clip_revisions (organization_id, clip_id, revision, composition, content_hash, operation_type)
+              VALUES (${owner.orgId}, ${clip!.id}, 1, ${sql.json(comp)}, 'h', 'initial')`;
+    const [e] = await sql`INSERT INTO exports (organization_id, clip_id, revision, preset, state, object_key, sha256)
+                          VALUES (${owner.orgId}, ${clip!.id}, 1, ${sql.json({ name: "final" })}, 'READY', ${`orgs/${owner.orgId}/exports/x/c.mp4`}, 'abc')
+                          RETURNING id`;
+    expect((await owner.req("GET", "/v1/orgs/current")).json().settings).toEqual({ viewer_downloads: true });
+    const v1 = (await viewer.req("GET", `/v1/exports/${e!.id}`)).json();
+    expect(v1.downloads.mp4.url).toContain("/storage/objects/");
+    expect(v1.download_restricted).toBe(false);
+    expect((await viewer.req("PATCH", "/v1/orgs/current", { viewer_downloads: false })).statusCode).toBe(403);
+    expect((await owner.req("PATCH", "/v1/orgs/current", { viewer_downloads: false })).json().settings.viewer_downloads).toBe(false);
+    const v2 = (await viewer.req("GET", `/v1/exports/${e!.id}`)).json();
+    expect(v2).toMatchObject({ downloads: null, download_restricted: true });
+    expect((await viewer.req("GET", "/v1/exports")).json().items[0]).toMatchObject({ downloads: null, download_restricted: true });
+    expect((await owner.req("GET", `/v1/exports/${e!.id}`)).json().downloads.mp4.url).toContain("/storage/objects/");
+    // Workspace export list carries clip/project titles and paginates.
+    const list = (await owner.req("GET", "/v1/exports?limit=1")).json();
+    expect(list.items[0]).toMatchObject({ id: e!.id, clip_title: "C", project_id: p.id });
+    expect(list.next_cursor).toBeNull();
+  });
+});
+
+describe("M6 credit accounting", () => {
+  it("reserves on submit, settles once on analysis success, releases on cancel/failure/delete; replays never double-charge", async () => {
+    const c = await signup();
+    const assetId = await readyAsset(c); // 60 s source
+    const u0 = await usage(c);
+    expect(u0).toMatchObject({ available: 120, reserved: 0, consumed: 0, policy: { version: "local-dev-1", starter_units: 120 } });
+    expect(u0.grants).toHaveLength(1);
+
+    const k = key();
+    const body = { asset_id: assetId, recipe, source_start_us: 0, source_end_us: 60_000_000 };
+    const a = await c.req("POST", "/v1/projects", body, { "idempotency-key": k });
+    expect(a.json().charge_units).toBe(1);
+    const replay = await c.req("POST", "/v1/projects", body, { "idempotency-key": k });
+    expect(replay.json().id).toBe(a.json().id);
+    expect(await usage(c)).toMatchObject({ available: 119, reserved: 1 });
+    expect((await c.req("GET", `/v1/projects/${a.json().id}`)).json().project.charge).toEqual({ units: 1, state: "reserved" });
+
+    // Success (worker reaches PREVIEWING) settles; later state changes and replays change nothing.
+    await sql`UPDATE projects SET state = 'ANALYZING' WHERE id = ${a.json().id}`;
+    await sql`UPDATE projects SET state = 'PREVIEWING' WHERE id = ${a.json().id}`;
+    await sql`UPDATE projects SET state = 'READY' WHERE id = ${a.json().id}`;
+    await sql`SELECT credit_resolve(${c.orgId}, reservation_id, 'released') FROM projects WHERE id = ${a.json().id}`;
+    expect(await usage(c)).toMatchObject({ available: 119, reserved: 0, consumed: 1 });
+    expect((await c.req("DELETE", `/v1/projects/${a.json().id}`)).statusCode).toBe(204); // deleting a charged project is not a refund
+    expect(await usage(c)).toMatchObject({ available: 119, consumed: 1 });
+
+    // Cancel, failure and deletion before success return the units.
+    const b = (await newProject(c, { asset_id: assetId, recipe, source_end_us: 30_000_000 })).json();
+    const d = (await newProject(c, { asset_id: assetId, recipe })).json();
+    const e = (await newProject(c, { asset_id: assetId, recipe })).json();
+    expect((await usage(c)).available).toBe(116);
+    await c.req("POST", `/v1/projects/${b.id}/cancel`);
+    await sql`UPDATE projects SET state = 'FAILED' WHERE id = ${d.id}`;
+    await c.req("DELETE", `/v1/projects/${e.id}`);
+    const u1 = await usage(c);
+    expect(u1).toMatchObject({ available: 119, reserved: 0, consumed: 1 });
+    expect(u1.history.map((h: { state: string }) => h.state).sort()).toEqual(["released", "released", "released", "settled"]);
+    // Ledger: one grant entry, one settle entry, one zero release entry per released reservation; keys unique.
+    const ledger = await sql`SELECT kind, sum(delta)::int AS delta, count(*)::int AS n FROM credit_entries WHERE organization_id = ${c.orgId} GROUP BY kind ORDER BY kind`;
+    expect(ledger).toEqual([{ kind: "grant", delta: 120, n: 1 }, { kind: "release", delta: 0, n: 3 }, { kind: "settle", delta: -1, n: 1 }]);
+    const est = (await c.req("GET", "/v1/usage?duration_us=61000000")).json().estimate;
+    expect(est).toEqual({ duration_us: 61000000, units: 2 });
+  });
+
+  it("refuses work beyond the balance without creating anything; concurrent submissions never overspend", async () => {
+    const c = await signup();
+    const assetId = await readyAsset(c);
+    await sql`UPDATE credit_grants SET quantity = 3 WHERE organization_id = ${c.orgId}`;
+    const results = await Promise.all(Array.from({ length: 10 }, () => newProject(c, { asset_id: assetId, recipe })));
+    const codes = results.map((r) => r.statusCode).sort();
+    expect(codes.filter((s) => s === 201)).toHaveLength(3);
+    expect(codes.filter((s) => s === 403)).toHaveLength(7);
+    const refused = results.find((r) => r.statusCode === 403)!.json();
+    expect(refused).toMatchObject({ code: "credits.insufficient", details: { required: 1, available: 0 } });
+    const [n] = await sql`SELECT (SELECT count(*)::int FROM projects WHERE organization_id = ${c.orgId}) AS projects,
+                                 (SELECT count(*)::int FROM jobs WHERE organization_id = ${c.orgId} AND type = 'project.analyze') AS jobs,
+                                 (SELECT coalesce(sum(quantity), 0)::int FROM credit_allocations WHERE organization_id = ${c.orgId}) AS allocated`;
+    expect(n).toEqual({ projects: 3, jobs: 3, allocated: 3 });
+    expect(await usage(c)).toMatchObject({ available: 0, reserved: 3 });
+  });
+
+  it("takes units from the grant expiring first; a reservation outlives its grant's expiry but expired units are never reused", async () => {
+    const c = await signup();
+    const assetId = await readyAsset(c);
+    await sql`UPDATE credit_grants SET quantity = 1 WHERE organization_id = ${c.orgId}`; // starter: 1 unit, expires in a year
+    const [soon] = await sql`SELECT credit_grant(${c.orgId}, 2, now() + interval '1 hour', 'local-dev-1', 'test:soon', 'soon') AS id`;
+    const p1 = (await newProject(c, { asset_id: assetId, recipe })).json();
+    const [alloc] = await sql`SELECT grant_id FROM credit_allocations a JOIN projects p ON p.reservation_id = a.reservation_id WHERE p.id = ${p1.id}`;
+    expect(alloc!.grant_id).toBe(soon!.id);
+    // The soon grant expires while p1 is processing: p1 still settles against it, and its last unit is not available.
+    await sql`UPDATE credit_grants SET expires_at = now() - interval '1 second' WHERE id = ${soon!.id}`;
+    expect((await usage(c)).available).toBe(1);
+    await sql`UPDATE projects SET state = 'READY' WHERE id = ${p1.id}`;
+    const u = await usage(c);
+    expect(u).toMatchObject({ available: 1, reserved: 0, consumed: 1 });
+    expect(u.grants.find((g: { id: string }) => g.id === soon!.id)).toMatchObject({ expired: true, remaining: 1 });
+    expect((await newProject(c, { asset_id: assetId, recipe })).statusCode).toBe(201);
+    expect((await newProject(c, { asset_id: assetId, recipe })).json().code).toBe("credits.insufficient");
+    // credit_grant is idempotent per source event.
+    const [again] = await sql`SELECT credit_grant(${c.orgId}, 2, now() + interval '1 hour', 'local-dev-1', 'test:soon', 'soon') AS id`;
+    expect(again!.id).toBe(soon!.id);
+  });
+});
+
+describe("M6 gate: two workspaces operate independently", () => {
+  it("projects, presets, members and balances never cross workspaces of the same user", async () => {
+    const c = await signup();
+    const orgA = c.orgId;
+    const created = await c.req("POST", "/v1/orgs", { name: "Second workspace" });
+    expect(created.statusCode).toBe(201);
+    const orgB = created.json().id as string;
+    const assetA = await readyAsset(c);
+    const recA = (await c.req("POST", "/v1/recipes", { name: "A only", params: recipe }, { "idempotency-key": key() })).json();
+    await newProject(c, { asset_id: assetA, recipe_id: recA.id });
+
+    c.orgId = orgB;
+    expect((await usage(c))).toMatchObject({ available: 120, reserved: 0 });
+    expect((await c.req("GET", "/v1/projects")).json().items).toHaveLength(0);
+    expect((await c.req("GET", "/v1/recipes")).json().items).toHaveLength(0);
+    expect((await c.req("GET", `/v1/recipes/${recA.id}`)).statusCode).toBe(404);
+    const assetB = await readyAsset(c);
+    expect((await newProject(c, { asset_id: assetB, recipe_id: recA.id })).statusCode).toBe(404); // A's recipe is not usable in B
+    expect((await newProject(c, { asset_id: assetA, recipe })).statusCode).toBe(404); // nor A's asset
+    expect((await newProject(c, { asset_id: assetB, recipe })).statusCode).toBe(201);
+    expect((await c.req("GET", "/v1/orgs/current/members")).json().members).toHaveLength(1);
+
+    c.orgId = orgA;
+    expect(await usage(c)).toMatchObject({ available: 119, reserved: 1 });
+    expect((await c.req("GET", "/v1/projects")).json().items).toHaveLength(1);
   });
 });

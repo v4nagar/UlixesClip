@@ -6,11 +6,13 @@ import type { Composition, EditOperation } from "@ulixes/contracts";
 import { validateEditOperationSchema, schemaIssues } from "@ulixes/contracts";
 import { applyOperation, replayHistory, restoreRevision, TimelineError } from "@ulixes/timeline";
 import type { Deps } from "../app.js";
-import { requireOrg } from "../auth.js";
+import { requireOrg, type Role } from "../auth.js";
 import { conflict, invalid, notFound } from "../errors.js";
 import { emit, enqueueJob } from "../events.js";
 import { canonicalJson, idempotencyKey, withIdempotency } from "../idempotency.js";
+import { decodeCursor, encodeCursor, pageLimit } from "../pagination.js";
 import type { LocalStorage } from "../storage.js";
+import { orgSettings } from "./orgs.js";
 
 const uuid = { type: "string", pattern: "^[0-9a-f-]{36}$" } as const;
 const idParams = { type: "object", properties: { id: uuid } } as const;
@@ -65,13 +67,16 @@ const historyOf = (revs: RevisionRow[]) => {
 const contentHash = (c: Composition) => createHash("sha256").update(canonicalJson(c)).digest("hex");
 const EDITABLE_PROJECT = ["PREVIEWING", "READY"];
 
-function exportView(storage: LocalStorage, ttl: number, e: ExportRow) {
+/** `allowDownload` false (a viewer in a workspace that disabled viewer downloads) omits the signed links. */
+function exportView(storage: LocalStorage, ttl: number, e: ExportRow, allowDownload = true) {
   const { object_key, sidecars, cache_key: _c, ...rest } = e;
   const name = object_key?.split("/").pop();
+  const ready = e.state === "READY" && !!object_key;
   return {
     ...rest,
+    download_restricted: ready && !allowDownload,
     downloads:
-      e.state === "READY" && object_key
+      ready && allowDownload && object_key
         ? {
             mp4: storage.downloadUrl(object_key, ttl, name),
             srt: sidecars.srt ? storage.downloadUrl(sidecars.srt, ttl, sidecars.srt.split("/").pop()) : null,
@@ -88,6 +93,12 @@ const EXPORT_COLS = `id, clip_id, revision, preset, state, failure, object_key, 
 
 export async function clipRoutes(app: FastifyInstance, { sql, cfg, storage }: Deps) {
   const ttl = cfg.limits.downloadUrlTtlSeconds;
+  /** Download policy (spec §11): editors and above always; viewers unless the workspace turned viewer downloads off. */
+  const mayDownload = async (orgId: string, role: Role) => {
+    if (role !== "viewer") return true;
+    const [o] = await sql`SELECT settings FROM organizations WHERE id = ${orgId}`;
+    return orgSettings(o?.settings).viewer_downloads;
+  };
 
   // Suggestions for a project, best first.
   app.get<{ Params: { id: string } }>("/v1/projects/:id/clips", { preHandler: requireOrg(sql), schema: { params: idParams } }, async (req) => {
@@ -347,7 +358,37 @@ export async function clipRoutes(app: FastifyInstance, { sql, cfg, storage }: De
       `SELECT ${EXPORT_COLS} FROM exports WHERE organization_id = $1 AND clip_id = $2 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 20`,
       [orgId, c.id],
     );
-    return { items: rows.map((e) => exportView(storage, ttl, e)) };
+    const allow = await mayDownload(orgId, req.membership!.role);
+    return { items: rows.map((e) => exportView(storage, ttl, e, allow)) };
+  });
+
+  // Workspace export history (/app/exports): newest first, keyset cursor, live projects/clips only.
+  app.get<{ Querystring: { cursor?: string; limit?: string } }>("/v1/exports", { preHandler: requireOrg(sql) }, async (req) => {
+    const { orgId } = req.membership!;
+    const limit = pageLimit(req.query.limit);
+    const cur = decodeCursor(req.query.cursor);
+    const rows = await sql.unsafe<(ExportRow & { clip_title: string; project_id: string; project_title: string; cursor_t: string })[]>(
+      `SELECT ${EXPORT_COLS.split(",").map((c) => "e." + c.trim()).join(", ")}, c.title AS clip_title, p.id AS project_id, p.title AS project_title,
+              e.created_at::text AS cursor_t
+       FROM exports e JOIN clips c ON c.organization_id = e.organization_id AND c.id = e.clip_id
+       JOIN projects p ON p.organization_id = c.organization_id AND p.id = c.project_id
+       WHERE e.organization_id = $1 AND e.deleted_at IS NULL AND c.deleted_at IS NULL AND p.deleted_at IS NULL
+         AND ($2::timestamptz IS NULL OR (e.created_at, e.id) < ($2::timestamptz, $3::uuid))
+       ORDER BY e.created_at DESC, e.id DESC LIMIT $4`,
+      [orgId, cur?.t ?? null, cur?.id ?? null, limit + 1],
+    );
+    const allow = await mayDownload(orgId, req.membership!.role);
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return {
+      items: page.map(({ clip_title, project_id, project_title, cursor_t: _t, ...e }) => ({
+        ...exportView(storage, ttl, e as ExportRow, allow),
+        clip_title,
+        project_id,
+        project_title,
+      })),
+      next_cursor: rows.length > limit && last ? encodeCursor({ t: last.cursor_t, id: last.id }) : null,
+    };
   });
 
   app.get<{ Params: { id: string } }>("/v1/exports/:id", { preHandler: requireOrg(sql), schema: { params: idParams } }, async (req) => {
@@ -357,7 +398,7 @@ export async function clipRoutes(app: FastifyInstance, { sql, cfg, storage }: De
       req.params.id,
     ]);
     if (!e) throw notFound("export");
-    return exportView(storage, ttl, e);
+    return exportView(storage, ttl, e, await mayDownload(orgId, req.membership!.role));
   });
 
   // Cancel wins over a late render: the worker re-checks the row before publishing and discards its output.

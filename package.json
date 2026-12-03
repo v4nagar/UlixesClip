@@ -23,6 +23,7 @@
     "test:db": "pnpm --filter @ulixes/db test:db && pnpm --filter @ulixes/api test:db && node scripts/run-py.mjs -m pytest workers/media/tests/test_probe_job.py workers/media/tests/test_analyze_job.py workers/media/tests/test_reliability.py -q -rs",
     "models:download": "node scripts/run-py.mjs -m ulixes_media.models download",
     "sweep": "node scripts/run-py.mjs -m ulixes_media.sweep",
-    "db:sql": "pnpm --filter @ulixes/db sql"
+    "db:sql": "pnpm --filter @ulixes/db sql",
+    "credits:grant": "pnpm --filter @ulixes/db grant"
   }
 }

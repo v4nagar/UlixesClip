@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "@/lib/api";
+import { type BrandStyle, usePresetList } from "@/lib/presets";
 import { useSession } from "@/lib/session";
 import { ClipExports } from "../../projects/[id]/ClipMedia";
 import { useEditQueue } from "./useEditQueue";
@@ -669,9 +670,35 @@ function StylePanel(props: { comp: Composition; disabled: boolean; push: (type: 
   const [style, setStyle] = useState(comp.captions.style);
   const [gain, setGain] = useState(comp.audio.gain_db);
   const changed = JSON.stringify(style) !== JSON.stringify(comp.captions.style);
+  const kits = usePresetList<BrandStyle>("/v1/brand-kits");
+  const [kitId, setKitId] = useState("");
+  function applyKit() {
+    const kit = kits?.find((k) => k.id === kitId)?.style;
+    if (!kit) return;
+    const name = kits!.find((k) => k.id === kitId)!.name;
+    if (JSON.stringify(kit.caption) !== JSON.stringify(comp.captions.style)) push("caption.set_style", { style: kit.caption }, `Brand kit: ${name}`);
+    if (kit.captions_enabled !== comp.captions.enabled) push("caption.set_enabled", { enabled: kit.captions_enabled }, kit.captions_enabled ? "Captions on" : "Captions off");
+    setStyle(kit.caption);
+    setKitId("");
+  }
   return (
     <section className="card stack">
       <h2>Captions and audio</h2>
+      {kits && kits.length > 0 && (
+        <div className="row" style={{ gap: 8 }}>
+          <select aria-label="Brand kit" value={kitId} disabled={disabled} onChange={(e) => setKitId(e.target.value)} style={{ flex: 1 }}>
+            <option value="">Apply a brand kit…</option>
+            {kits.map((k) => (
+              <option key={k.id} value={k.id}>
+                {k.name} (v{k.version})
+              </option>
+            ))}
+          </select>
+          <button type="button" className="btn" disabled={disabled || !kitId} onClick={applyKit}>
+            Apply
+          </button>
+        </div>
+      )}
       <label className="row" style={{ gap: 8 }}>
         <input
           type="checkbox"

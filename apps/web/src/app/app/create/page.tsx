@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, fmtBytes, fmtDuration, getOrg, newKey } from "@/lib/api";
 import { useSession } from "@/lib/session";
+import { type BrandStyle, CaptionSample, DEFAULT_RECIPE, describeRecipe, type PresetItem, type RecipeParams, usePresetList } from "@/lib/presets";
+import { RecipeFields, recipeProblem } from "@/lib/recipeFields";
 import { hasResumable, uploadFile, type Progress } from "@/lib/upload";
 
 interface Asset {
@@ -33,9 +35,33 @@ export default function CreatePage() {
   const [error, setError] = useState<string | null>(null);
   const [over, setOver] = useState(false);
   const abort = useRef<AbortController | null>(null);
-  const [settings, setSettings] = useState({ language: "en", clip_min_s: 30, clip_max_s: 60, aspect: "9:16", prompt: "", start: "", end: "" });
+  const [range, setRange] = useState({ start: "", end: "" });
+  const recipes = usePresetList<RecipeParams>("/v1/recipes");
+  const kits = usePresetList<BrandStyle>("/v1/brand-kits");
+  const [recipeId, setRecipeId] = useState<string>(""); // "" = custom settings
+  const [custom, setCustom] = useState<RecipeParams>(DEFAULT_RECIPE);
+  const [kitId, setKitId] = useState<string>("");
+  const [usage, setUsage] = useState<{ available: number; estimate: { units: number } | null } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const limits = me.limits;
+
+  // Selected interval → processing-unit estimate from the API's policy (spec §11).
+  const interval = (() => {
+    if (asset?.state !== "READY" || !asset.duration_us) return null;
+    const s0 = range.start ? parseTime(range.start) : 0;
+    const e0 = range.end ? parseTime(range.end) : asset.duration_us;
+    return s0 === null || e0 === null || e0 <= s0 ? null : { start: s0, end: Math.min(e0, asset.duration_us) };
+  })();
+  const span = interval ? interval.end - interval.start : null;
+  useEffect(() => {
+    if (!span) return setUsage(null);
+    const t = setTimeout(() => {
+      api<{ available: number; estimate: { units: number } | null }>("GET", `/v1/usage?duration_us=${span}`)
+        .then(setUsage)
+        .catch(() => setUsage(null));
+    }, 300);
+    return () => clearTimeout(t);
+  }, [span]);
 
   // Poll asset validation status after upload.
   useEffect(() => {
@@ -82,9 +108,13 @@ export default function CreatePage() {
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!asset) return;
-    const startUs = settings.start ? parseTime(settings.start) : 0;
-    const endUs = settings.end ? parseTime(settings.end) : asset.duration_us;
+    const startUs = range.start ? parseTime(range.start) : 0;
+    const endUs = range.end ? parseTime(range.end) : asset.duration_us;
     if (startUs === null || endUs === null) return setError("Use times like 1:30 or 0:01:30.");
+    if (!recipeId) {
+      const problem = recipeProblem(custom);
+      if (problem) return setError(problem);
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -95,19 +125,16 @@ export default function CreatePage() {
           asset_id: asset.id,
           source_start_us: startUs,
           source_end_us: endUs,
-          recipe: {
-            language: settings.language,
-            clip_min_s: settings.clip_min_s,
-            clip_max_s: settings.clip_max_s,
-            aspect: settings.aspect,
-            ...(settings.prompt.trim() ? { prompt: settings.prompt.trim() } : {}),
-          },
+          ...(recipeId ? { recipe_id: recipeId } : { recipe: custom.prompt?.trim() ? { ...custom, prompt: custom.prompt.trim() } : (({ prompt: _p, ...r }) => r)(custom) }),
+          ...(kitId ? { brand_kit_id: kitId } : {}),
         },
         { "idempotency-key": newKey() },
       );
       router.push(`/app/projects/${p.id}`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not create the project.");
+      if (err instanceof ApiError && err.code === "credits.insufficient")
+        setError(`${err.message} Ask a workspace admin for more units, or process a shorter part of the video.`);
+      else setError(err instanceof ApiError ? err.message : "Could not create the project.");
       setSubmitting(false);
     }
   }
@@ -200,44 +227,41 @@ export default function CreatePage() {
 
       <form className="card stack" aria-labelledby="s2" onSubmit={submit}>
         <h2 id="s2">2. Settings</h2>
+        <label>
+          Recipe <span className="hint">Saved settings, or choose your own</span>
+          <select value={recipeId} onChange={(e) => setRecipeId(e.target.value)}>
+            <option value="">Custom settings</option>
+            {(recipes ?? []).map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name} (v{r.version})
+              </option>
+            ))}
+          </select>
+        </label>
+        {recipeId ? (
+          <p className="sub" style={{ margin: 0 }}>
+            {describeRecipe((recipes ?? []).find((r) => r.id === recipeId)?.params ?? DEFAULT_RECIPE)}
+          </p>
+        ) : (
+          <RecipeFields value={custom} onChange={setCustom} disabled={submitting} />
+        )}
         <div className="grid2">
           <label>
-            Spoken language
-            <select value={settings.language} onChange={(e) => setSettings({ ...settings, language: e.target.value })}>
-              <option value="en">English</option>
-              <option value="hi">Hindi / Hinglish (experimental)</option>
-              <option value="auto">Detect automatically</option>
-            </select>
-          </label>
-          <label>
-            Aspect ratio
-            <select value={settings.aspect} onChange={(e) => setSettings({ ...settings, aspect: e.target.value })}>
-              <option value="9:16">9:16 vertical</option>
-              <option value="1:1">1:1 square</option>
-              <option value="16:9">16:9 landscape</option>
-            </select>
-          </label>
-          <label>
-            Shortest clip (seconds)
-            <input type="number" min={15} max={180} value={settings.clip_min_s} onChange={(e) => setSettings({ ...settings, clip_min_s: Number(e.target.value) })} />
-          </label>
-          <label>
-            Longest clip (seconds)
-            <input type="number" min={15} max={180} value={settings.clip_max_s} onChange={(e) => setSettings({ ...settings, clip_max_s: Number(e.target.value) })} />
-          </label>
-          <label>
             Process from <span className="hint">Optional, e.g. 2:30</span>
-            <input value={settings.start} placeholder="Start of video" onChange={(e) => setSettings({ ...settings, start: e.target.value })} />
+            <input value={range.start} placeholder="Start of video" onChange={(e) => setRange({ ...range, start: e.target.value })} />
           </label>
           <label>
             Process until <span className="hint">Optional</span>
-            <input value={settings.end} placeholder="End of video" onChange={(e) => setSettings({ ...settings, end: e.target.value })} />
+            <input value={range.end} placeholder="End of video" onChange={(e) => setRange({ ...range, end: e.target.value })} />
           </label>
         </div>
-        <label>
-          Topic focus <span className="hint">Optional: what should the clips be about?</span>
-          <textarea maxLength={500} value={settings.prompt} onChange={(e) => setSettings({ ...settings, prompt: e.target.value })} />
-        </label>
+        <BrandPicker kits={kits} value={kitId} onChange={setKitId} />
+        {usage?.estimate && (
+          <div className={`alert ${usage.estimate.units > usage.available ? "bad" : "info"}`} aria-live="polite">
+            Processing {fmtDuration(span)} uses <strong>{usage.estimate.units}</strong> unit{usage.estimate.units === 1 ? "" : "s"} of {usage.available} available.
+            {usage.estimate.units > usage.available && " That's more than this workspace has left."} Units are returned if processing fails or is canceled.
+          </div>
+        )}
         {error && (
           <div className="alert bad" role="alert">
             {error}
@@ -250,6 +274,26 @@ export default function CreatePage() {
           {asset?.state !== "READY" && <span className="sub">Available once the video is uploaded and checked.</span>}
         </div>
       </form>
+    </div>
+  );
+}
+
+function BrandPicker({ kits, value, onChange }: { kits: PresetItem<BrandStyle>[] | null; value: string; onChange: (id: string) => void }) {
+  const kit = kits?.find((k) => k.id === value);
+  return (
+    <div className="row" style={{ alignItems: "start" }}>
+      <label style={{ flex: "1 1 240px" }}>
+        Brand kit <span className="hint">Caption style for the clips</span>
+        <select value={value} onChange={(e) => onChange(e.target.value)}>
+          <option value="">Default captions</option>
+          {(kits ?? []).map((k) => (
+            <option key={k.id} value={k.id}>
+              {k.name} (v{k.version})
+            </option>
+          ))}
+        </select>
+      </label>
+      {kit?.style && <CaptionSample style={kit.style.caption} enabled={kit.style.captions_enabled} />}
     </div>
   );
 }
