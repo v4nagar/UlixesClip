@@ -142,3 +142,45 @@ no longer current, and at commit it discards a render whose clip was edited mean
 one. A failed render keeps the last good preview. The API always returns the latest verified preview with its revision and
 `stale: true` when the clip has moved on. The editor dims a stale preview, labels it "Showing revision N · rendering revision M",
 and only seeks it from the transcript when it matches the current revision. Every revision is rendered once (no content-hash reuse yet).
+
+## D-023 — A job lost on its last attempt settles its resource (2026-12-03)
+`recover_stale` requeues RUNNING jobs whose heartbeat is older than 120 s. Before M5, a job whose worker died on its last allowed
+attempt went to FAILED, but nothing told its project, preview or export, so they stayed "processing" forever. `recover_stale` now
+returns the jobs it failed, and the worker loop runs the same final-failure handler an in-process failure would. Every job therefore
+ends in a user-visible state, at most `stale_after + poll` after its worker dies.
+
+## D-024 — Crash injection through `ULIXES_FAULT` (2026-12-03)
+Recovery is tested by killing a real worker process, not by mocking. `faults.point(name)` calls `os._exit(137)` when
+`ULIXES_FAULT` equals `name`. That exit skips `finally` blocks, transaction rollbacks and heartbeat shutdown, exactly like a kill.
+The points sit at the dangerous windows: after files are published but before the database commit (probe, preview, export), and
+before the analysis commit. `test_reliability.py` proves each case converges on retry to one set of outputs and one event, without
+duplicate clips or analysis runs. The variable is read only by the worker and does nothing when unset.
+
+## D-025 — Source deletion and retention keep the user's finished work (2026-12-03)
+Deleting a source video (the user's choice, or `SOURCE_RETENTION_DAYS`, default 30, after upload) removes the original, the proxy
+and the thumbnail. It keeps the projects, clips, transcript and finished exports: those are the user's work, and exports are
+self-contained files. Clips become read-only: edits and new exports return 409 `source.deleted`, and the UI shows a banner instead
+of failing later. One SQL function, `settle_after_source_deleted`, is shared by the API and the sweeper. It cancels queued work,
+fails queued exports and pending previews, and ends projects still processing with a reason. The rule "deletion wins" therefore
+holds the same way for both. Uploads in progress cannot be deleted this way; they are aborted through the upload API.
+
+## D-026 — One idempotent sweeper owns physical cleanup (2026-12-03)
+Soft deletion (`deleted_at`) revokes access immediately in the API and the signed-URL check. The bytes are removed later by
+`ulixes_media.sweep`, which the worker runs every `SWEEP_INTERVAL_SECONDS` (600) and which can also be run as `pnpm sweep`. A
+Postgres advisory lock lets only one sweeper run at a time. Every decision is re-derived from the database on each run, and paths
+are built only from database UUIDs, so a crash mid-sweep is harmless and user input never becomes a path. The sweeper handles:
+- expired upload sessions and their staging directories;
+- sources past retention;
+- projects stuck in CANCEL_REQUESTED with no live job;
+- deleted projects, deleted sources (transcripts are kept while a live project uses them), and failed or canceled exports;
+- superseded previews;
+- `.work-*` scratch directories of dead jobs;
+- object directories with no database row.
+
+Orphan removal waits for a grace period (1 h; 10 min for scratch directories), so a job that is still committing is never raced.
+`purged_at` records what was removed. There are no online backups at Level A: the runbook documents a cold copy of `.data`.
+
+## D-027 — Tenant isolation is tested over the route inventory, not a hand-picked list (2026-12-03)
+The API records every registered route (`onRoute`). The AUTH-01/02 test walks every `/v1` route with an `:id` parameter. Each route
+must return 404 to another workspace with no identifiers or media URLs in the body, and 403 to a viewer for writes. A new route
+without a fixture fails the test, so isolation coverage cannot silently lag behind new endpoints.

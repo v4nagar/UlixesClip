@@ -1,0 +1,10 @@
+after delete + pnpm sweep:
+assets: 
+clips: 
+exports: 
+0	.data/objects/objects/orgs/6fc0165b-adad-436b-9e1e-cf262963c34d
+┌─────────┬────────────────┬──────────────┬────────┬───────────────┐
+│ (index) │ project_purged │ asset_purged │ reason │ export_purged │
+├─────────┼────────────────┼──────────────┼────────┼───────────────┤
+│ 0       │ true           │ true         │ 'user' │ 1             │
+└─────────┴────────────────┴──────────────┴────────┴───────────────┘

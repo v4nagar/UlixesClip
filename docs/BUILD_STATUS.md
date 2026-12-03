@@ -11,7 +11,7 @@ Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last upd
 | M2 Real speech and clip suggestions | verified | Gate met on generated (TTS) speech: real faster-whisper transcript → baseline candidates anchored to word IDs → valid compositions; invalid model IDs rejected (fake-client tests). Human-speech and Hindi fixtures still pending; live model-assisted curation is `blocked_external` (no API key). |
 | M3 Previews, captions, exports | verified | Gate met: downloaded MP4/SRT/VTT checked independently with ffprobe/ffmpeg (frame count = plan, duration, H.264 yuv420p 1080×1920, AAC 48 kHz, A/V ≤ 80 ms, full decode, cues on the output clock, export revision pinned). Automatic face framing is verified on a still-photo fixture only; real human footage is still needed. |
 | M4 Reversible editor | verified | Gate met: live journey correction → cut → reorder → crop → undo ×2 → redo → reload → preview of the latest revision → export of that revision while another edit lands; the downloaded MP4/SRT match the exported revision. Concurrent edits on one base: one saved, one 409 (API test, live script, browser). |
-| M5 Core reliability and local release | not_started | |
+| M5 Core reliability and local release | verified | Gate met: a fresh clone installed, migrated and passed `pnpm check` + `pnpm test:db` by following the README alone (one defect found and fixed: paths with spaces). The real-media browser journey passed steps 1–9 on the TTS fixture; human speech remains unverified. Crash, retry, cancel, delete, retention and tenant tests run against a real worker process and real Postgres. External integrations are labelled in the README (model curation, S3, email: not run). |
 | M6–M8 | not_started | |
 
 ## Environment
@@ -41,6 +41,8 @@ See [DECISIONS.md](DECISIONS.md) D-002.
 | Timeline (M4): undo/redo history replay — chains, redo cleared by a new edit, restore is undoable, inconsistent logs rejected | `pnpm check` | 5 passed (75 total) |
 | API integration (M4): **EDIT-01** two concurrent edits on one base → 200 + 409 (current revision in details), loser leaves no trace; operation_id replay and reuse; **EDIT-02** correction, cut, reorder, crop, style, gain, undo ×2, redo, restore — each a new revision, contents equal to the restored ones, history immutable (UPDATE rejected), reload, one preview job per revision; validation errors (empty clip, unknown word, non-permutation, out of bounds, schema, nothing to redo, stale base); **EXPORT-01**; viewer 403, other tenant 404, deleted project 404 | `pnpm test:db` | 4 passed (18 total) |
 | Worker (M4) on real Postgres: preview render for a revision edited mid-render is discarded (never replaces newer), old queued revisions skipped, newest becomes the preview; a failed preview of an edit keeps the last good render | `pnpm test:db` | 2 passed (17 total) |
+| API integration (M5): AUTH-01/AUTH-02 sweep over every `/v1` route with an id from the route inventory (other workspace 404 without leaks, viewer 403 on writes); source deletion (409 `source.deleted` on edit/export, exports stay downloadable, dependents settled, uploads in progress refused); `/ready` queue metrics | `pnpm test:db` | 3 passed (21 total) |
+| Worker (M5) with real worker processes killed by `ULIXES_FAULT`: export/preview/analysis crash after publish converges to one output and one event; cancel while the worker is dead; lost final attempt settles the project; retention expiry; abandoned uploads, orphan/work/superseded-preview cleanup; stuck cancel; advisory lock | `pnpm test:db` | 8 passed (25 total, no skips) |
 | Typecheck all packages incl. web; production web build | `pnpm check`, `pnpm build:web` | clean |
 
 ## Live stack evidence (2026-12-03)
@@ -98,12 +100,26 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
   simulated offline → "Offline — 1 edit not saved yet, retrying" → saved on reconnect; crop box dragged and saved (r7) — the rendered r7
   frame shows the left-edge crop; full reload kept everything. No horizontal overflow at 375 px.
 
+### M5 live evidence (2026-12-03) — [docs/evidence/m5](evidence/m5/browser-run.md)
+
+- Clean checkout: a fresh `git clone` followed the README alone: `pnpm install`, `pnpm setup:py`, `.env` from the example (plus the
+  FFmpeg path this machine needs), new `pnpm dev:db` on another port, 6 migrations, `pnpm check` and `pnpm test:db` all passed (logs kept).
+  Defect found and fixed: under a path with a space the embedded Postgres fails at initdb; `pnpm dev:db` now prints the Postgres log and the
+  cause, and the README says to clone into a path without spaces.
+- Browser journey on the 93 s TTS fixture (human speech **unverified**): sign-up → upload → Transcribing → Finding clips → Rendering previews
+  → Ready in ~70 s (227 words vs 226 in the script) → preview plays (540×960) → correct "3." to "Third,", trim to 60.00 s, manual crop →
+  reload keeps r4 → export r4 while r5 (a cut) is saved → downloaded MP4 is r4 (37.70 s, 1131 frames, 1080×1920, full decode clean, SRT has
+  the correction; tampered signature 403) → second tenant: 26 attempts all 404 → delete source (read-only banner, export still downloads)
+  → delete project (404) → one sweep removes everything (69 MB → 0).
+- Defect found and fixed: the editor's trim inputs used `step=0.1` while showing 2-decimal values, so browser validation blocked every trim.
+- Final reruns after the fixes: `pnpm check` and `pnpm test:db` pass with no skips (logs kept).
+
 ## Acceptance test map
 
 | ID | Status | Evidence |
 |---|---|---|
-| AUTH-01 | verified | API integration: project/asset/upload/job/events → 404, no media URLs; header spoofing of another workspace → 404; e2e script |
-| AUTH-02 | verified | viewer: read OK; upload/process/delete/member-admin → 403 from API |
+| AUTH-01 | verified | API integration sweeps **every** `/v1` route with an `:id` from the route inventory: another workspace gets 404 with no identifiers or media URLs (a route without a fixture fails the test); header spoofing of another workspace → 404; live: a second real account made 26 read/write/delete attempts on tenant A's project, clip, transcript, export, job and asset through the web proxy, all 404, nothing leaked |
+| AUTH-02 | verified | viewer: read OK; every write route in the inventory (upload/process/edit/export/delete/member-admin) → 403 from API |
 | UPLOAD-01 | verified | resume after partial upload, wrong-size part rejected, duplicate part harmless, repeated complete → one job; e2e via proxy |
 | MEDIA-01 | in_progress | corrupt, truncated, rotated, silent, audio-only verified; oversized rejected at API; VFR detection recorded but no VFR fixture yet |
 | TIME-01/02 | verified | shared vectors in TS + Python; render-level: 600-frame cut at 29.97 fps renders exactly 600 frames; e2e frame count = plan |
@@ -112,8 +128,8 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 | EDIT-01 | verified | row-locked CAS in the API: concurrent edits on one base → one 200, one 409 with the current revision; API test, live script, browser conflict banner keeps the local edit |
 | EDIT-02 | verified | correction, cut, undo, reload: persisted composition, history and preview revision match (API test, e2e-m4, browser) |
 | EXPORT-01 | verified | edit saved while an export renders: the export keeps its revision (API test, e2e-m4 checks duration/frames/SRT) |
-| JOB-01 | in_progress | stale-heartbeat recovery verified; kill-between-upload-and-commit test pending M5 |
-| DELETE-01 | in_progress | DB trigger + worker "deletion wins" verified (incl. during render); signed media URLs stop working once the asset, clip/project or export is deleted |
+| JOB-01 | verified | Real worker processes killed (`ULIXES_FAULT`, exit 137) after publishing files and before commit: export, preview, probe and analysis each converge on retry to one output set and one event (no duplicate clips or analysis runs); a job lost on its last attempt settles its project as FAILED; cancel while the worker is dead ends CANCELED and the orphan output is swept |
+| DELETE-01 | verified | Access is revoked immediately (API 404, signed URLs refused); the sweeper physically removes clips, exports and sources; transcripts are kept while a live project uses them; retention expiry settles dependents and keeps READY exports; abandoned uploads, superseded previews, orphan and `.work-*` directories are removed; second sweep is a no-op; advisory lock prevents concurrent sweeps. Browser: source delete → read-only banner, export still downloads; project delete → 404 and the workspace's storage goes from 69 MB to 0 after one sweep |
 | ASR-01 | in_progress | configured faster-whisper returns actual words/timings from real audio (no substitution); fixture is synthetic TTS speech — a licensed human-speech recording (EN, then HI) is still needed |
 | AI-01 | verified (baseline) / in_progress (model) | injection sentence in the fixture stays transcript text: baseline has no privileged actions; model-v1 sends the transcript inside delimited tags with a data-only instruction (asserted); untested against a live model (no key) |
 | CLIP-01 | verified | model-v1 output with unknown, reversed or out-of-range sentence IDs is rejected, one repair round, remaining invalid items dropped, API failure → baseline fallback with a recorded note |
@@ -129,20 +145,30 @@ Fixture: `.data/fixtures/three-habits.mp4`, 93.2 s, built by `scripts/make-speec
 - The editor has no word-level waveform or drag-to-trim handles; trims are numeric (source seconds) and cuts follow word timings.
 - Crop editing sets one keyframe per segment (held for the segment); per-moment crop animation is not exposed in the UI.
 - Undo/redo history is per clip and shared by everyone editing it (server-side), not per browser tab.
-- Exports are not cleaned up physically when deleted (access is revoked immediately).
 - Baseline curation measures structure only (complete sentences, pauses, speech coverage, duration fit, opening cues, focus keywords); it makes no
   claims about content quality. Numbers read as "1." count as sentences, which inflates the sentence count in explanations.
 - ASR accuracy is verified on synthetic speech only; Hindi is untested.
 - Model-assisted curation (`CURATION_MODE=model`) is implemented and validated against a fake client but has not run against the live API.
 - Long sources: ASR runs on the whole selected interval in one pass (no chunked progress checkpoints); a 2 h source on `small` would take ~50 min on this CPU.
-- Asset deletion is only reachable by aborting an upload; deleting a project keeps its source asset (asset deletion UI/API and retention sweeper in M5).
-- Physical cleanup of deleted media is not implemented yet (access is revoked immediately; bytes remain on disk).
+- Deleting a project keeps its source video until the user deletes it ("Delete source video") or retention expires; one source can feed several projects.
+- Physical cleanup runs every 10 min in the worker (or `pnpm sweep`); orphaned files wait a 1 h grace period. Backups are cold copies of `.data` only.
+- A signed media URL is a bearer link until it expires (15 min); deletion revokes it, but anyone holding an unexpired link to a live object can fetch it.
+- The project page's clip list shows the suggestion's original source range and length, not the edited length (the editor shows the edited one).
+- On Windows the embedded dev Postgres cannot initialise under a path containing a space; `pnpm dev:db` explains this and the README says so.
+- Only one worker process was run during the M5 tests; several workers are supported by `SKIP LOCKED` but were not load-tested.
 - Login throttling is in-process memory only (single API instance).
 - No SSE; the documented polling endpoint `GET /v1/projects/:id/events` is used.
 - Credit reservation is not enforced yet (M6). The 2-per-workspace analysis limit is enforced in the job claim.
 - Stopping `pnpm dev:api` from some Windows shells can leave the `tsx` child running; kill it if port 4000 stays busy.
 
+## External integrations (honest labels)
+| Integration | Status |
+|---|---|
+| faster-whisper ASR (local) | real, verified on synthetic speech only |
+| Model-assisted curation (Claude API) | implemented, fake-client tests only; **never run live** (no API key) |
+| S3-compatible storage | settings exist; **not tested** — local filesystem driver used everywhere |
+| Email (verification, invites), billing/credits, social publishing, URL import, SSO | **not implemented** |
+
 ## Next step
-M5: core reliability and local release — cancellation, worker crashes, retry deduplication, deletion and retention sweeps, tenant checks,
-setup documentation and a real-media browser run. Still wanted: licensed human-speech recordings (EN + HI) to close ASR-01 and real
-talking-head footage for automatic framing.
+Level A (local) is complete. Still wanted before relying on accuracy claims: licensed human-speech recordings (EN + HI) to close ASR-01
+and real talking-head footage for automatic framing. M6 (credits/billing) and later are not started.

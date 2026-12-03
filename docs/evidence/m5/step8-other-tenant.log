@@ -1,0 +1,29 @@
+signup 201; tenant B workspace 00a7cd8f… (A is 6fc0165b…)
+PASS own-ws  GET    /v1/projects/8a8a56e0 -> 404 not_found
+PASS own-ws  GET    /v1/projects/8a8a56e0/clips -> 404 not_found
+PASS own-ws  GET    /v1/projects/8a8a56e0/transcript -> 404 not_found
+PASS own-ws  GET    /v1/clips/2fd62712 -> 404 not_found
+PASS own-ws  GET    /v1/clips/2fd62712/exports -> 404 not_found
+PASS own-ws  GET    /v1/exports/e3ce8803 -> 404 not_found
+PASS own-ws  GET    /v1/jobs/0a57ccc2 -> 404 not_found
+PASS own-ws  POST   /v1/clips/2fd62712/operations -> 404 not_found
+PASS own-ws  POST   /v1/clips/2fd62712/exports -> 404 not_found
+PASS own-ws  POST   /v1/exports/e3ce8803/cancel -> 404 not_found
+PASS own-ws  POST   /v1/projects/8a8a56e0/cancel -> 404 not_found
+PASS own-ws  DELETE /v1/assets/43e5b900 -> 404 not_found
+PASS own-ws  DELETE /v1/projects/8a8a56e0 -> 404 not_found
+PASS A's ws  GET    /v1/projects/8a8a56e0 -> 404 org.not_found
+PASS A's ws  GET    /v1/projects/8a8a56e0/clips -> 404 org.not_found
+PASS A's ws  GET    /v1/projects/8a8a56e0/transcript -> 404 org.not_found
+PASS A's ws  GET    /v1/clips/2fd62712 -> 404 org.not_found
+PASS A's ws  GET    /v1/clips/2fd62712/exports -> 404 org.not_found
+PASS A's ws  GET    /v1/exports/e3ce8803 -> 404 org.not_found
+PASS A's ws  GET    /v1/jobs/0a57ccc2 -> 404 org.not_found
+PASS A's ws  POST   /v1/clips/2fd62712/operations -> 404 org.not_found
+PASS A's ws  POST   /v1/clips/2fd62712/exports -> 404 org.not_found
+PASS A's ws  POST   /v1/exports/e3ce8803/cancel -> 404 org.not_found
+PASS A's ws  POST   /v1/projects/8a8a56e0/cancel -> 404 org.not_found
+PASS A's ws  DELETE /v1/assets/43e5b900 -> 404 org.not_found
+PASS A's ws  DELETE /v1/projects/8a8a56e0 -> 404 org.not_found
+PASS tenant B project list is empty (0)
+all tenant checks passed

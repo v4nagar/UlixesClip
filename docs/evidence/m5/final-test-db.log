@@ -1,0 +1,40 @@
+
+> ulixesclip@ test:db D:\UlixesClip
+> pnpm --filter @ulixes/db test:db && pnpm --filter @ulixes/api test:db && node scripts/run-py.mjs -m pytest workers/media/tests/test_probe_job.py workers/media/tests/test_analyze_job.py workers/media/tests/test_reliability.py -q -rs
+
+
+> @ulixes/db@0.1.0 test:db D:\UlixesClip\packages\db
+> node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration
+
+
+ RUN  v3.2.7 D:/UlixesClip/packages/db
+
+ ✓ test/integration/schema.test.ts (6 tests) 605ms
+
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+   Start at  10:07:25
+   Duration  1.99s (transform 190ms, setup 0ms, collect 246ms, tests 605ms, environment 0ms, prepare 516ms)
+
+
+> @ulixes/api@0.1.0 test:db D:\UlixesClip\apps\api
+> node --env-file-if-exists=../../.env node_modules/vitest/vitest.mjs run test/integration
+
+
+ RUN  v3.2.7 D:/UlixesClip/apps/api
+
+ ✓ test/integration/api.test.ts (21 tests) 5326ms
+   ✓ auth > login/logout and duplicate signup  311ms
+   ✓ previews and exports > creates exports of an exact revision, lists, downloads, cancels; enforces roles and tenancy  378ms
+   ✓ EDIT-01 / EDIT-02 reversible editor > EDIT-02: correction, cut, reorder, crop, style, gain; undo/redo/restore as new revisions; validation errors  358ms
+   ✓ EDIT-01 / EDIT-02 reversible editor > viewers cannot edit, other tenants get 404, deleted projects cannot be edited  331ms
+   ✓ AUTH-01 / AUTH-02 sweep over every route > another tenant gets a non-disclosing 404 and a viewer cannot write, on every route that takes an id  381ms
+
+ Test Files  1 passed (1)
+      Tests  21 passed (21)
+   Start at  10:07:29
+   Duration  8.19s (transform 872ms, setup 0ms, collect 1.82s, tests 5.33s, environment 0ms, prepare 369ms)
+
+.........................                                                [100%]
+25 passed in 134.13s (0:02:14)
+test:db exit 0

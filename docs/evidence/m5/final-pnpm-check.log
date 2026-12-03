@@ -1,0 +1,90 @@
+
+> ulixesclip@ check D:\UlixesClip
+> pnpm gen && pnpm build && pnpm typecheck && pnpm test && pnpm test:py
+
+
+> ulixesclip@ gen D:\UlixesClip
+> pnpm --filter @ulixes/contracts gen
+
+
+> @ulixes/contracts@0.1.0 gen D:\UlixesClip\packages\contracts
+> node scripts/gen-types.mjs
+
+generated src/generated/composition.ts
+generated src/generated/transcript.ts
+generated src/generated/edit-operation.ts
+generated src/generated/api-error.ts
+
+> ulixesclip@ build D:\UlixesClip
+> pnpm -r --filter !@ulixes/web build
+
+Scope: 4 of 6 workspace projects
+packages/contracts build$ tsc -p tsconfig.json
+packages/db build$ tsc -p tsconfig.json
+packages/contracts build: Done
+packages/db build: Done
+packages/timeline build$ tsc -p tsconfig.json
+packages/timeline build: Done
+apps/api build$ tsc -p tsconfig.json
+apps/api build: Done
+
+> ulixesclip@ typecheck D:\UlixesClip
+> pnpm -r typecheck
+
+Scope: 5 of 6 workspace projects
+apps/web typecheck$ tsc --noEmit
+packages/contracts typecheck$ tsc -p tsconfig.json --noEmit
+packages/db typecheck$ tsc -p tsconfig.json --noEmit
+packages/contracts typecheck: Done
+packages/db typecheck: Done
+apps/web typecheck: Done
+packages/timeline typecheck$ tsc -p tsconfig.json --noEmit
+packages/timeline typecheck: Done
+apps/api typecheck$ tsc -p tsconfig.json --noEmit
+apps/api typecheck: Done
+
+> ulixesclip@ test D:\UlixesClip
+> pnpm -r test
+
+Scope: 5 of 6 workspace projects
+packages/contracts test$ vitest run
+packages/db test$ vitest run test/unit
+packages/db test:  RUN  v3.2.7 D:/UlixesClip/packages/db
+packages/contracts test:  RUN  v3.2.7 D:/UlixesClip/packages/contracts
+packages/db test:  ✓ test/unit/migrations.test.ts (1 test) 11ms
+packages/db test:  Test Files  1 passed (1)
+packages/db test:       Tests  1 passed (1)
+packages/db test:    Start at  10:05:55
+packages/db test:    Duration  1.89s (transform 228ms, setup 0ms, collect 237ms, tests 11ms, environment 0ms, prepare 545ms)
+packages/contracts test:  ✓ test/schemas.test.ts (27 tests) 40ms
+packages/db test: Done
+packages/contracts test:  Test Files  1 passed (1)
+packages/contracts test:       Tests  27 passed (27)
+packages/contracts test:    Start at  10:05:55
+packages/contracts test:    Duration  2.48s (transform 204ms, setup 0ms, collect 657ms, tests 40ms, environment 0ms, prepare 435ms)
+packages/contracts test: Done
+packages/timeline test$ vitest run
+packages/timeline test:  RUN  v3.2.7 D:/UlixesClip/packages/timeline
+packages/timeline test:  ✓ test/operations.test.ts (10 tests) 25ms
+packages/timeline test:  ✓ test/vectors.test.ts (60 tests) 49ms
+packages/timeline test:  ✓ test/history.test.ts (5 tests) 13ms
+packages/timeline test:  Test Files  3 passed (3)
+packages/timeline test:       Tests  75 passed (75)
+packages/timeline test:    Start at  10:06:00
+packages/timeline test:    Duration  2.80s (transform 722ms, setup 0ms, collect 3.15s, tests 86ms, environment 35ms, prepare 1.68s)
+packages/timeline test: Done
+apps/api test$ vitest run test/unit
+apps/api test:  RUN  v3.2.7 D:/UlixesClip/apps/api
+apps/api test:  ✓ test/unit/config.test.ts (6 tests) 18ms
+apps/api test:  Test Files  1 passed (1)
+apps/api test:       Tests  6 passed (6)
+apps/api test:    Start at  10:06:05
+apps/api test:    Duration  1.54s (transform 236ms, setup 0ms, collect 273ms, tests 18ms, environment 0ms, prepare 509ms)
+apps/api test: Done
+
+> ulixesclip@ test:py D:\UlixesClip
+> node scripts/run-py.mjs -m pytest workers/media/tests -q -rs --ignore=workers/media/tests/test_probe_job.py --ignore=workers/media/tests/test_analyze_job.py --ignore=workers/media/tests/test_reliability.py
+
+.....................................................................    [100%]
+69 passed in 70.09s (0:01:10)
+check exit 0

@@ -1,0 +1,6 @@
+assets: 43e5b900-6e5d-4d87-8891-899814e021fc 
+clips: 2fd62712-3108-4c02-9be1-5af858cf980d 66004d5f-753a-4115-8c00-47c3549a47e1 
+exports: e3ce8803-61ee-43b1-8685-890328b52640 
+asset files: proxy.mp4 source thumb.jpg transcripts 
+clip files: preview-r5.mp4 
+69M	.
