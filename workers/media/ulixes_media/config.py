@@ -4,7 +4,9 @@ from __future__ import annotations
 import os
 import shutil
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -28,6 +30,11 @@ def _tool(env: str, name: str) -> str:
     return p
 
 
+def _dir(p: str) -> Path:
+    path = Path(p)
+    return path if path.is_absolute() else REPO_ROOT / path
+
+
 @dataclass(frozen=True)
 class Config:
     database_url: str
@@ -38,13 +45,28 @@ class Config:
     proxy_height: int = 480
     heartbeat_seconds: float = 5.0
     stale_after_seconds: int = 120
+    storage_driver: str = "local"
+    #: endpoint, region, bucket, access_key_id, secret_access_key (STORAGE_DRIVER=s3)
+    s3: dict[str, str] | None = None
+    #: S3 only: local copies of inputs (size-capped) and job scratch directories
+    cache_dir: Path | None = None
+    cache_max_bytes: int = 20 * 1024**3
+    work_root: Path | None = None
 
     @staticmethod
     def from_env() -> "Config":
         load_dotenv()
         driver = os.environ.get("STORAGE_DRIVER", "local") or "local"
-        if driver != "local":
-            raise SystemExit(f"STORAGE_DRIVER={driver} is not implemented; only 'local' is supported (docs/DECISIONS.md D-040)")
+        if driver not in ("local", "s3"):
+            raise SystemExit(f"STORAGE_DRIVER={driver} is not supported; use 'local' or 's3'")
+        s3 = None
+        if driver == "s3":
+            names = {"endpoint": "S3_ENDPOINT", "region": "S3_REGION", "bucket": "S3_BUCKET",
+                     "access_key_id": "S3_ACCESS_KEY_ID", "secret_access_key": "S3_SECRET_ACCESS_KEY"}
+            missing = [v for v in names.values() if not os.environ.get(v)]
+            if missing:
+                raise SystemExit(f"STORAGE_DRIVER=s3 needs {', '.join(missing)}")
+            s3 = {k: os.environ[v] for k, v in names.items()}
         db = os.environ.get("DATABASE_URL")
         if not db:
             raise RuntimeError("DATABASE_URL is required")
@@ -57,7 +79,22 @@ class Config:
             ffmpeg=_tool("FFMPEG_PATH", "ffmpeg"),
             ffprobe=_tool("FFPROBE_PATH", "ffprobe"),
             max_source_duration_us=int(os.environ.get("MAX_SOURCE_DURATION_US", 2 * 3600 * 1_000_000)),
+            storage_driver=driver,
+            s3=s3,
+            cache_dir=_dir(os.environ.get("STORAGE_CACHE_DIR", ".data/cache")),
+            cache_max_bytes=int(float(os.environ.get("STORAGE_CACHE_GB", "20")) * 1024**3),
+            work_root=_dir(os.environ.get("STORAGE_WORK_DIR", ".data/work")),
         )
+
+    @cached_property
+    def store(self) -> Any:
+        """The object store jobs read and write through (store.py)."""
+        from .store import LocalStore, S3Store
+
+        if self.storage_driver == "s3":
+            return S3Store(**self.s3, cache_dir=self.cache_dir or REPO_ROOT / ".data/cache",  # type: ignore[arg-type]
+                           cache_max_bytes=self.cache_max_bytes, work_root=self.work_root or REPO_ROOT / ".data/work")
+        return LocalStore(self.storage_dir)
 
     def object_path(self, key: str) -> Path:
         parts = key.split("/")

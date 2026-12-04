@@ -311,3 +311,25 @@ authority). Quotas are fixed one-minute windows in Postgres (shared across API p
 request is logged with the route pattern, status and error code only, kept 30 days.
 **Consequences.** One idempotency namespace per (workspace, creator), shared by that member's keys and session. No
 per-endpoint scopes or third-party OAuth apps. Outbound webhooks are the next module.
+
+## D-042 — S3 storage on a RunPod network volume, with an installation-wide cap (2026-12-05)
+**Context.** Only local storage existed (D-002, D-040): API and worker had to share a directory, so they could not run
+on separate machines. The owner chose RunPod (already in use) and asked for 50 GB to start, to be raised later. RunPod
+network volumes speak a subset of S3: no pre-signed URLs, no DeleteObjects, no versioning, single PUT and parts up to
+500 MB, and a fixed capacity that uploads do not check before writing.
+**Decision.** `STORAGE_DRIVER=s3` (any S3-compatible service; configured for the volume `ulixesclip-storage`, EU-RO-1).
+Browsers keep using the API's own HMAC-signed URLs: the API streams part uploads into the backend's multipart upload
+(created by the first part; parallel first parts race through a compare-and-set and the loser is aborted), completes it
+after checking every part's size in the bucket, and hashes the stored bytes; downloads (with ranges) stream from the
+bucket after the same deleted-media check as before. So authorization, size and checksum rules and immediate revocation
+are unchanged, and no bucket CORS or pre-signed URLs are needed, at the cost of upload and download bandwidth through the
+API. The worker downloads inputs into a size-capped local cache (`STORAGE_CACHE_GB`, keys are immutable), renders in a
+local scratch directory and uploads results; the sweeper deletes object by object and aborts stale multipart uploads.
+`STORAGE_QUOTA_GB` caps the whole installation: the sweeper measures the backend into `storage_usage`, and
+`POST /v1/uploads` refuses (`507 storage.quota_exceeded`) when that measurement plus uploads started since plus the new
+file would exceed the cap. Alarms use the cap as the volume's free space.
+**Consequences.** Previews and exports written since the last measurement (every sweep, ~10 min) are not yet counted,
+so usage can briefly exceed the cap by that much: keep the cap below the volume size if the volume must never fill.
+`pnpm backup` refuses to run with S3 unless `--no-objects`; the bucket is copied separately (RUNBOOK). Raising the
+limit means resizing the volume in RunPod and raising `STORAGE_QUOTA_GB`.
+

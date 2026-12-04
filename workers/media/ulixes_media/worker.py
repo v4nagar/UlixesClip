@@ -72,7 +72,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
     conn = connect(cfg.database_url)
-    log.info("worker %s handling %s (storage %s)", WORKER_ID, types, cfg.storage_dir)
+    log.info("worker %s handling %s (storage %s: %s)", WORKER_ID, types, cfg.storage_driver, cfg.s3["bucket"] if cfg.s3 else cfg.storage_dir)
     last_sweep = 0.0
     parent = int(os.environ.get("ULIXES_PARENT_PID", "0") or 0)
     while not stopping:

@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import type { FastifyInstance } from "fastify";
 import type { TransactionSql } from "postgres";
 import type { Composition, EditOperation } from "@ulixes/contracts";
@@ -11,7 +10,7 @@ import { conflict, invalid, notFound } from "../errors.js";
 import { emit, enqueueJob } from "../events.js";
 import { canonicalJson, idempotencyKey, withIdempotency } from "../idempotency.js";
 import { decodeCursor, encodeCursor, pageLimit } from "../pagination.js";
-import type { LocalStorage } from "../storage.js";
+import type { ObjectStorage } from "../storage.js";
 import { orgSettings } from "./orgs.js";
 
 const uuid = { type: "string", pattern: "^[0-9a-f-]{36}$" } as const;
@@ -36,7 +35,7 @@ type ExportRow = Record<string, unknown> & {
  * Public clip shape. `preview` is the latest verified render and always states its revision; `stale` is true when the
  * clip has been edited since, so a client can never present an old render as the current edit.
  */
-function clipView(storage: LocalStorage, ttl: number, c: ClipRow) {
+function clipView(storage: ObjectStorage, ttl: number, c: ClipRow) {
   const { preview, ...rest } = c;
   return {
     ...rest,
@@ -68,7 +67,7 @@ const contentHash = (c: Composition) => createHash("sha256").update(canonicalJso
 const EDITABLE_PROJECT = ["PREVIEWING", "READY"];
 
 /** `allowDownload` false (a viewer in a workspace that disabled viewer downloads) omits the signed links. */
-function exportView(storage: LocalStorage, ttl: number, e: ExportRow, allowDownload = true) {
+function exportView(storage: ObjectStorage, ttl: number, e: ExportRow, allowDownload = true) {
   const { object_key, sidecars, cache_key: _c, ...rest } = e;
   const name = object_key?.split("/").pop();
   const ready = e.state === "READY" && !!object_key;
@@ -158,7 +157,7 @@ export async function clipRoutes(app: FastifyInstance, { sql, cfg, storage }: De
       WHERE t.organization_id = ${orgId} AND r.project_id = ${p.id}
       ORDER BY t.created_at DESC LIMIT 1`;
     if (!t) throw notFound("transcript");
-    const doc = JSON.parse(await readFile(storage.objectPath(t.words_object_key), "utf8"));
+    const doc = JSON.parse(await storage.readText(t.words_object_key));
     return { transcript_version_id: t.id, language: t.language, word_count: t.word_count, checksum: t.checksum,
              provider: doc.provider, model: doc.model, words: doc.words };
   });
@@ -230,7 +229,7 @@ export async function clipRoutes(app: FastifyInstance, { sql, cfg, storage }: De
           let knownWordIds: Set<string> | undefined;
           if (op.type === "caption.replace_text") {
             const [t] = await tx`SELECT words_object_key FROM transcript_versions WHERE organization_id = ${orgId} AND id = ${c.transcript_version_id}`;
-            const words = t ? JSON.parse(await readFile(storage.objectPath(t.words_object_key), "utf8")).words : [];
+            const words = t ? JSON.parse(await storage.readText(t.words_object_key)).words : [];
             knownWordIds = new Set(words.map((w: { id: string }) => w.id));
           }
           next = applyOperation(current, op, { assetDurationUs: Number(c.asset_duration_us), knownWordIds });

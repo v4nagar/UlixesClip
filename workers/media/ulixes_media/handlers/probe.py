@@ -6,7 +6,6 @@ Steps: load asset -> verify checksum of stored bytes -> ffprobe -> decode check 
 from __future__ import annotations
 
 import hashlib
-import os
 import shutil
 from pathlib import Path
 
@@ -59,10 +58,11 @@ def handle(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat) -> No
             finish(cur, job, "SUCCEEDED", result={"already_ready": True})
         return
 
-    src = cfg.object_path(a["object_key"])
+    store = cfg.store
     try:
-        if not src.exists() or src.stat().st_size != a["size_bytes"]:
+        if store.size(a["object_key"]) != a["size_bytes"]:
             raise MediaError("media.missing_bytes", "The uploaded file is missing or incomplete. Upload it again.")
+        src = store.fetch(a["object_key"])
         if _sha256(src, hb, a["size_bytes"]) != a["sha256"]:
             raise MediaError("media.checksum_mismatch", "The stored file does not match what was uploaded. Upload it again.")
         hb.update("probing", 0, None)
@@ -77,8 +77,7 @@ def handle(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat) -> No
 
     # Derivatives go to a temp dir and are moved into place only after they are complete.
     base_key = a["object_key"].rsplit("/", 1)[0]
-    work = cfg.object_path(f"{base_key}/.work-{job.id}")
-    work.mkdir(parents=True, exist_ok=True)
+    work = store.work_dir(base_key, job.id)
     try:
         proxy_tmp, thumb_tmp = work / "proxy.mp4", work / "thumb.jpg"
         make_proxy(cfg, src, proxy_tmp, info.duration_us, lambda us: hb.update("proxy", us, info.duration_us))
@@ -98,8 +97,8 @@ def handle(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat) -> No
             if cur_a["deleted_at"] is not None or cur_a["state"] != "VALIDATING":
                 finish(cur, job, "CANCELED", result={"reason": "asset deleted during validation"})
                 return
-            os.replace(proxy_tmp, cfg.object_path(artifacts["proxy"]))
-            os.replace(thumb_tmp, cfg.object_path(artifacts["thumbnail"]))
+            store.put_file(proxy_tmp, artifacts["proxy"])
+            store.put_file(thumb_tmp, artifacts["thumbnail"])
             point("probe.after_publish")
             cur.execute(
                 """UPDATE assets SET state = 'READY', duration_us = %s, width = %s, height = %s, rotation = %s,

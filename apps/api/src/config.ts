@@ -19,6 +19,11 @@ export interface Config {
   databaseUrl: string;
   authSecret: string;
   storageDir: string;
+  /** local = files under storageDir; s3 = an S3-compatible bucket (a RunPod network volume in this project). */
+  storageDriver: "local" | "s3";
+  s3: { endpoint: string; region: string; bucket: string; accessKeyId: string; secretAccessKey: string } | null;
+  /** Total bytes the installation may store; new uploads that would exceed it are refused. null = no cap. */
+  storageQuotaBytes: number | null;
   sessionTtlHours: number;
   /** Max login/signup attempts per key per 10 minutes. */
   authThrottleMax: number;
@@ -94,10 +99,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const databaseUrl = env.DATABASE_URL;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
-  // Only the local driver exists; anything else would silently store files on local disk (D-040).
-  if ((env.STORAGE_DRIVER ?? "local") !== "local") throw new Error(`STORAGE_DRIVER=${env.STORAGE_DRIVER} is not implemented; only "local" is supported`);
+  const storageDriver = (env.STORAGE_DRIVER || "local") as Config["storageDriver"];
+  if (storageDriver !== "local" && storageDriver !== "s3") throw new Error(`STORAGE_DRIVER=${env.STORAGE_DRIVER} is not supported; use "local" or "s3"`);
+  let s3: Config["s3"] = null;
+  if (storageDriver === "s3") {
+    const need = ["S3_ENDPOINT", "S3_REGION", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"].filter((k) => !env[k]);
+    if (need.length) throw new Error(`STORAGE_DRIVER=s3 needs ${need.join(", ")}`);
+    if (!/^https?:\/\//.test(env.S3_ENDPOINT!)) throw new Error("S3_ENDPOINT must be an http(s) URL");
+    if (mode === "production" && !env.S3_ENDPOINT!.startsWith("https://")) throw new Error("S3_ENDPOINT must be https in production");
+    s3 = { endpoint: env.S3_ENDPOINT!, region: env.S3_REGION!, bucket: env.S3_BUCKET!, accessKeyId: env.S3_ACCESS_KEY_ID!, secretAccessKey: env.S3_SECRET_ACCESS_KEY! };
+  }
   const storageDir = env.STORAGE_LOCAL_DIR ?? ".data/objects";
   const GiB = 1024 ** 3;
+  const quotaGb = env.STORAGE_QUOTA_GB === undefined || env.STORAGE_QUOTA_GB === "" ? null : Number(env.STORAGE_QUOTA_GB);
+  if (quotaGb !== null && !(quotaGb > 0)) throw new Error("STORAGE_QUOTA_GB must be a positive number of GB (or empty for no cap)");
+  const partBytes = Number(env.UPLOAD_PART_BYTES ?? 8 * 1024 * 1024);
+  if (storageDriver === "s3" && partBytes > 500 * 1024 * 1024) throw new Error("UPLOAD_PART_BYTES must be at most 500 MB with S3 storage (RunPod part limit)");
   const live = (env.STRIPE_SECRET_KEY ?? "").startsWith("sk_live_") || (env.STRIPE_SECRET_KEY ?? "").startsWith("rk_live_");
   if (live && !(mode === "production" && env.BILLING_ALLOW_LIVE === "1"))
     throw new Error("STRIPE_SECRET_KEY is a live key; only test-mode keys are allowed (spec: no unapproved charges)");
@@ -122,12 +139,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databaseUrl,
     authSecret: authSecret || "change-me-dev-only",
     storageDir: isAbsolute(storageDir) ? storageDir : resolve(repoRoot, storageDir),
+    storageDriver,
+    s3,
+    storageQuotaBytes: quotaGb === null ? null : Math.floor(quotaGb * GiB),
     sessionTtlHours: Number(env.SESSION_TTL_HOURS ?? 24 * 14),
     authThrottleMax: Number(env.AUTH_THROTTLE_MAX ?? (mode === "test" ? 1000 : 10)),
     limits: {
       maxSourceBytes: Number(env.MAX_SOURCE_BYTES ?? 5 * GiB),
       maxSourceDurationUs: Number(env.MAX_SOURCE_DURATION_US ?? 2 * 3600 * 1_000_000),
-      partSizeBytes: Number(env.UPLOAD_PART_BYTES ?? 8 * 1024 * 1024),
+      partSizeBytes: partBytes,
       maxParts: 10_000,
       partUrlTtlSeconds: 15 * 60,
       downloadUrlTtlSeconds: 15 * 60,

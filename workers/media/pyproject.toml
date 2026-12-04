@@ -16,10 +16,11 @@ dependencies = [
   "huggingface_hub>=0.23",
   "opencv-python-headless>=4.10",
   "uharfbuzz>=0.45",
+  "boto3>=1.35",  # STORAGE_DRIVER=s3 (RunPod network volume); imported only when S3 is configured
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.3"]
+dev = ["pytest>=8.3", "moto[server]>=5.0"]  # moto: local S3 emulator for the S3 driver tests
 model-curation = ["anthropic>=0.70"]
 
 [tool.setuptools.packages.find]

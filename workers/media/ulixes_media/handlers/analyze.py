@@ -142,11 +142,11 @@ def handle(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat) -> No
 
     base_key = p["object_key"].rsplit("/", 1)[0]
     cached = _cached_transcript(conn, job, input_hash)
-    work = cfg.object_path(f"{base_key}/.work-{job.id}")
-    work.mkdir(parents=True, exist_ok=True)
+    store = cfg.store
+    work = store.work_dir(base_key, job.id)
     try:
-        if cached and cfg.object_path(cached["words_object_key"]).exists():
-            transcript = json.loads(cfg.object_path(cached["words_object_key"]).read_text("utf8"))
+        if cached and store.exists(cached["words_object_key"]):
+            transcript = json.loads(store.read_bytes(cached["words_object_key"]).decode("utf8"))
             words_key = cached["words_object_key"]
         else:
             if not p["has_audio"]:
@@ -154,7 +154,7 @@ def handle(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat) -> No
             else:
                 wav = work / "asr.wav"
                 hb.update("extracting_audio", 0, end - start)
-                extract_audio(cfg, cfg.object_path(p["object_key"]), wav, start, end)
+                extract_audio(cfg, store.fetch(p["object_key"]), wav, start, end)
                 hb.update("transcribing", 0, end - start)
                 transcript = provider.transcribe(wav, language=language, offset_us=start, duration_us=end - start,
                                                  on_progress=lambda us: hb.update("transcribing", us, end - start))
@@ -162,13 +162,10 @@ def handle(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat) -> No
             if issues:
                 raise RuntimeError(f"ASR output failed transcript schema: {issues[:3]}")
             words_key = f"{base_key}/transcripts/{run_id}.json"
-            dest = cfg.object_path(words_key)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_suffix(".tmp")
-            tmp.write_text(json.dumps(transcript, ensure_ascii=False, separators=(",", ":")), "utf8")
-            os.replace(tmp, dest)
+            payload = json.dumps(transcript, ensure_ascii=False, separators=(",", ":")).encode("utf8")
+            store.put_bytes(words_key, payload)
             point("analyze.after_transcript")
-        payload = cfg.object_path(words_key).read_bytes()
+        payload = store.read_bytes(words_key)
         checksum = hashlib.sha256(payload).hexdigest()
         words = transcript["words"]
 
@@ -197,7 +194,7 @@ def handle(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat) -> No
             if reframe.needs_crop(p["width"], p["height"], out_w, out_h):
                 hb.update("framing", i, len(candidates))
                 try:
-                    shots = reframe.analyse(cfg, cfg.object_path(p["object_key"]), s_us, e_us, p["width"], p["height"])
+                    shots = reframe.analyse(cfg, store.fetch(p["object_key"]), s_us, e_us, p["width"], p["height"])
                     track, summary = reframe.auto_track(shots, {"id": "span-1", "source_start_us": s_us, "source_end_us": e_us},
                                                         p["width"], p["height"], out_w, out_h)
                     tracks = [track] if track else []

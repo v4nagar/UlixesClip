@@ -4,7 +4,9 @@ import { access, constants, statfs } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { connect, loadMigrations } from "@ulixes/db";
+import { DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { loadConfig, repoRoot, type Config } from "../config.js";
+import type { S3Settings } from "../storage.js";
 
 /**
  * Deployment preflight (spec §16 M8: deployment config, secrets). Run before starting a deployment and after changing
@@ -26,6 +28,8 @@ export interface PreflightDeps {
   probeDb: (url: string) => Promise<{ utf8: boolean; superuser: boolean; pending: number; drift: number } | { error: string }>;
   probeTool: (path: string) => Promise<boolean>;
   trackedEnvFiles: () => Promise<string[]>;
+  /** Reaches the S3 bucket and writes, reads and deletes one small object. */
+  probeS3?: (s: S3Settings) => Promise<{ ok: true } | { error: string }>;
 }
 
 export const realDeps: PreflightDeps = {
@@ -51,7 +55,31 @@ export const realDeps: PreflightDeps = {
       await sql.end({ timeout: 1 });
     }
   },
-  async probeTool(path) {
+  async probeS3(s) {
+    const c = new S3Client({
+      endpoint: s.endpoint,
+      region: s.region,
+      forcePathStyle: true,
+      credentials: { accessKeyId: s.accessKeyId, secretAccessKey: s.secretAccessKey },
+      requestChecksumCalculation: "WHEN_REQUIRED",
+      responseChecksumValidation: "WHEN_REQUIRED",
+      maxAttempts: 2,
+    });
+    const key = `.preflight/${Date.now()}-${process.pid}.txt`;
+    try {
+      await c.send(new HeadBucketCommand({ Bucket: s.bucket }));
+      await c.send(new PutObjectCommand({ Bucket: s.bucket, Key: key, Body: "ulixesclip preflight", ContentType: "text/plain" }));
+      const body = await (await c.send(new GetObjectCommand({ Bucket: s.bucket, Key: key }))).Body!.transformToString();
+      await c.send(new DeleteObjectCommand({ Bucket: s.bucket, Key: key }));
+      return body === "ulixesclip preflight" ? { ok: true } : { error: "read back different bytes than written" };
+    } catch (e) {
+      const m = e as { name?: string; message?: string; $metadata?: { httpStatusCode?: number } };
+      return { error: `${m.name ?? "error"}${m.$metadata?.httpStatusCode ? ` (HTTP ${m.$metadata.httpStatusCode})` : ""}: ${(m.message ?? "").slice(0, 160)}` };
+    } finally {
+      c.destroy();
+    }
+  },
+    async probeTool(path) {
     try {
       await run(path, ["-version"], { timeout: 15_000 });
       return true;
@@ -119,8 +147,25 @@ export async function preflight(envIn: NodeJS.ProcessEnv, opts: { production: bo
   } else add("database", "fail", "DATABASE_URL is not set");
 
   // Storage
+  const driver = env.STORAGE_DRIVER || "local";
   const storageDir = fromRoot(env.STORAGE_LOCAL_DIR ?? ".data/objects");
-  try {
+  const quotaGb = Number(env.STORAGE_QUOTA_GB || 0);
+  if (driver === "s3") {
+    const need = ["S3_ENDPOINT", "S3_REGION", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"].filter((k) => !env[k]);
+    if (need.length) add("storage", "fail", `STORAGE_DRIVER=s3 needs ${need.join(", ")}`);
+    else {
+      const r = await (deps.probeS3 ?? realDeps.probeS3!)({
+        endpoint: env.S3_ENDPOINT!,
+        region: env.S3_REGION!,
+        bucket: env.S3_BUCKET!,
+        accessKeyId: env.S3_ACCESS_KEY_ID!,
+        secretAccessKey: env.S3_SECRET_ACCESS_KEY!,
+      });
+      add("storage", "ok" in r ? "pass" : "fail", "ok" in r ? `S3 bucket ${env.S3_BUCKET} at ${env.S3_ENDPOINT}: write, read and delete work` : `S3 bucket ${env.S3_BUCKET} at ${env.S3_ENDPOINT}: ${r.error}`);
+    }
+    add("storage_quota", quotaGb > 0 ? "pass" : "warn", quotaGb > 0 ? `storage capped at ${quotaGb} GB` : "no STORAGE_QUOTA_GB: a fixed-size volume can fill up and fail uploads mid-way");
+  } else if (driver !== "local") add("storage", "fail", `STORAGE_DRIVER=${driver} is not supported (use local or s3)`);
+  else try {
     await access(storageDir, constants.W_OK);
     const fs = await statfs(storageDir);
     const free = Number(fs.bavail) * Number(fs.bsize);

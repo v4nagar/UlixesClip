@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import shutil
 from pathlib import Path
@@ -55,11 +54,11 @@ def _load_clip(conn: psycopg.Connection, org: str, clip_id: str, revision: int) 
 def _words(cfg: Config, row: dict[str, Any]) -> list[dict[str, Any]]:
     if not row["words_object_key"]:
         return []
-    return json.loads(cfg.object_path(row["words_object_key"]).read_text("utf8"))["words"]
+    return json.loads(cfg.store.read_bytes(row["words_object_key"]).decode("utf8"))["words"]
 
 
 def _source(cfg: Config, row: dict[str, Any]) -> render.Source:
-    return render.Source(cfg.object_path(row["object_key"]), row["width"], row["height"], row["has_audio"], row["sha256"])
+    return render.Source(cfg.store.fetch(row["object_key"]), row["width"], row["height"], row["has_audio"], row["sha256"])
 
 
 def _gone(row: dict[str, Any] | None) -> bool:
@@ -110,15 +109,14 @@ def handle_preview(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbea
         conn.execute("""UPDATE clips SET preview_state='RENDERING', updated_at=now()
                         WHERE organization_id=%s AND id=%s AND deleted_at IS NULL AND current_revision=%s""",
                      (org, clip_id, revision))
-    work = cfg.object_path(f"orgs/{org}/clips/{clip_id}/.work-{job.id}")
+    work = cfg.store.work_dir(f"orgs/{org}/clips/{clip_id}", job.id)
     try:
         plan = render.compile_plan(row["composition"], _source(cfg, row), _words(cfg, row), preset="preview")
         out = render.execute(cfg, plan, work, lambda us: hb.update("rendering_preview", us, plan.duration_us))
         hb.update("verifying", plan.duration_us, plan.duration_us)
         checks = render.verify(cfg, out, plan)
         key = f"orgs/{org}/clips/{clip_id}/preview-r{revision}.mp4"
-        final = cfg.object_path(key)
-        final.parent.mkdir(parents=True, exist_ok=True)
+        digest = _sha256(out)
         with conn.transaction(), conn.cursor() as cur:
             c = cur.execute(
                 """SELECT c.deleted_at, c.current_revision, p.state, p.deleted_at AS pdel FROM clips c
@@ -131,10 +129,10 @@ def handle_preview(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbea
                 # Edited while rendering: never let an older render replace the preview of a newer revision.
                 finish(cur, job, "SUCCEEDED", result={"superseded_by": c["current_revision"]})
                 return
-            os.replace(out, final)
+            cfg.store.put_file(out, key)
             point("preview.after_publish")
             preview = {"revision": revision, "object_key": key, "renderer_version": render.RENDERER_VERSION,
-                       "sha256": _sha256(final), **checks}
+                       "sha256": digest, **checks}
             cur.execute("UPDATE clips SET preview_state='READY', preview=%s, updated_at=now() WHERE organization_id=%s AND id=%s",
                         (Jsonb(preview), org, clip_id))
             emit(cur, org, "clip.preview_ready", "project", row["project_id"], {"clip_id": clip_id, "revision": revision})
@@ -204,8 +202,7 @@ def handle_export(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat
     key = render.cache_key(org, comp, row["sha256"], "final", burn)
     base = f"orgs/{org}/exports/{export_id}"
     name = _slug(row["title"])
-    work = cfg.object_path(f"{base}/.work-{job.id}")
-    work.mkdir(parents=True, exist_ok=True)
+    work = cfg.store.work_dir(base, job.id)
     try:
         words = _words(cfg, row)
         sidecar_cues = captions.build_cues(words, {**comp, "captions": {**comp["captions"], "enabled": True}})
@@ -217,9 +214,9 @@ def handle_export(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat
                WHERE organization_id=%s AND cache_key=%s AND state='READY' AND deleted_at IS NULL
                ORDER BY created_at DESC LIMIT 1""", (org, key)).fetchone()
         reused = None
-        if hit and cfg.object_path(hit["object_key"]).exists():
+        if hit and cfg.store.exists(hit["object_key"]):
             out = work / "out.mp4"
-            shutil.copyfile(cfg.object_path(hit["object_key"]), out)
+            cfg.store.get_file(hit["object_key"], out)
             if _sha256(out) != hit["sha256"]:
                 raise RuntimeError("cached export failed its checksum")
             checks, reused = hit["verification"], hit["id"]
@@ -247,9 +244,7 @@ def handle_export(cfg: Config, conn: psycopg.Connection, job: Job, hb: Heartbeat
                 return
             keys = {"mp4": f"{base}/{name}.mp4", "srt": f"{base}/{name}.srt", "vtt": f"{base}/{name}.vtt"}
             for ext, k in keys.items():
-                dest = cfg.object_path(k)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(out if ext == "mp4" else work / f"clip.{ext}", dest)
+                cfg.store.put_file(out if ext == "mp4" else work / f"clip.{ext}", k)
             point("export.after_publish")  # files in place, row not yet committed
             cur.execute(
                 """UPDATE exports SET state='READY', object_key=%s, sidecars=%s, sha256=%s, duration_us=%s, renderer_version=%s,

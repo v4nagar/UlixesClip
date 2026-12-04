@@ -248,7 +248,7 @@ Not built: outbound webhooks (next module), third-party OAuth apps, SDKs, per-en
 |---|---|
 | faster-whisper ASR (local) | real, verified on synthetic speech only |
 | Model-assisted curation (Claude API) | implemented, fake-client tests only; **never run live** (no API key) |
-| S3-compatible storage | **not implemented**; `STORAGE_DRIVER` other than `local` is refused (M8). The old `.env.example` claim that S3 worked was wrong |
+| S3-compatible storage | implemented (D-042) for the RunPod network volume `ulixesclip-storage` (50 GB, EU-RO-1, created 2026-12-05); verified against moto (S3 emulator): 3 API + 7 worker tests, both storage checks, and the full key-only journey 15/15 plus a deletion sweep that empties the bucket (`docs/evidence/s3/e2e-moto.log`). **Not yet run on RunPod itself**: needs the owner's S3 API key in `.env`. Local-storage suites pass unchanged |
 | Credits | local policy, real and tested (reservations in Postgres) |
 | Stripe billing (test mode) | implemented; tested against a local fake of the documented API only. **Blocked:** needs a Stripe test-mode secret key (`sk_test_…`), a recurring test Price id, and `stripe listen` (Stripe CLI login) for the webhook secret |
 | YouTube publishing | implemented; tested against a local fake only; **never posted to real YouTube. Blocked:** needs a Google Cloud OAuth *Web* client with YouTube Data API v3 enabled, redirect URI `http://localhost:3000/api/v1/social/youtube/callback`, the owner's Google account as a test user, and a YouTube channel on it; plus a generated `TOKEN_ENCRYPTION_KEY` |

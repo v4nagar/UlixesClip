@@ -1,7 +1,6 @@
-import { open as openFile } from "node:fs/promises";
 import type { Sql } from "postgres";
 import type { Config } from "../config.js";
-import type { LocalStorage } from "../storage.js";
+import type { ObjectStorage } from "../storage.js";
 import { accessToken, markNeedsReauth, NeedsReauth } from "./accounts.js";
 import { defer, finish, heartbeat, type Job, retryOrFail } from "./queue.js";
 import { open, seal } from "./seal.js";
@@ -41,7 +40,7 @@ const sessionAad = (t: Task) => `publish_session:${t.organization_id}:${t.id}`;
 
 export class UnknownResult extends Error {}
 
-export async function runPublishJob(sql: Sql, cfg: Config, storage: LocalStorage, google: GoogleClient, job: Job): Promise<string> {
+export async function runPublishJob(sql: Sql, cfg: Config, storage: ObjectStorage, google: GoogleClient, job: Job): Promise<string> {
   const [t] = await sql<Task[]>`
     SELECT organization_id, id, state, account_id, export_id, metadata, upload_session, upload_bytes::int AS upload_bytes,
            upload_acked::int AS upload_acked, final_chunk_sent, external_id, poll_count
@@ -135,7 +134,7 @@ export async function finalFailure(sql: Sql, orgId: string, taskId: string, erro
 async function upload(
   sql: Sql,
   cfg: Config,
-  storage: LocalStorage,
+  storage: ObjectStorage,
   google: GoogleClient,
   job: Job,
   t: Task,
@@ -182,10 +181,10 @@ async function upload(
     }
   }
   if (!objectKey) throw new UnknownResult("The export was deleted while its upload was in progress; check the channel.");
-  const fh = await openFile(storage.objectPath(objectKey), "r");
+  const fh = await storage.openReader(objectKey);
   try {
     if (!session) {
-      size = (await fh.stat()).size;
+      size = fh.size;
       session = await withAuth((tok) => google.startUpload(tok, size, t.metadata));
       // Store the capability before sending bytes, so every later attempt can ask YouTube what happened.
       await set({ state: "UPLOADING", upload_session: seal(cfg.tokenKey!, session, sessionAad(t)), upload_bytes: size, upload_acked: 0, final_chunk_sent: false });
@@ -196,8 +195,8 @@ async function upload(
     for (;;) {
       if (!(await heartbeat(sql, job, "uploading", offset, size))) throw new ProviderError("youtube", 503, "publish.lost_lock", "The job lost its lock; another attempt continues.", true);
       const len = Math.min(uploadTuning.chunkBytes, size - offset);
-      const buf = Buffer.alloc(len);
-      await fh.read(buf, 0, len, offset);
+      const buf = await fh.read(offset, len);
+      if (buf.length !== len) throw new ProviderError("storage", 503, "storage.short_read", "The export could not be read completely; retrying.", true);
       const last = offset + len >= size;
       if (last) await set({ final_chunk_sent: true });
       let r: Awaited<ReturnType<GoogleClient["uploadChunk"]>>;

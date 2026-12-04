@@ -8,7 +8,7 @@ import { AppError, conflict, invalid, notFound } from "../errors.js";
 import { cancelPendingClipJobs, cancelPendingJobs, emit, enqueueJob } from "../events.js";
 import { idempotencyKey, withIdempotency } from "../idempotency.js";
 import { decodeCursor, encodeCursor, pageLimit } from "../pagination.js";
-import type { LocalStorage } from "../storage.js";
+import type { ObjectStorage } from "../storage.js";
 
 const uuid = { type: "string", pattern: "^[0-9a-f-]{36}$" } as const;
 const idParams = { type: "object", properties: { id: uuid } } as const;
@@ -41,7 +41,7 @@ interface ProjectBody {
 }
 
 /** Signed playback/thumbnail URLs for a READY asset. Issued only after tenant authorization. */
-export function assetMedia(storage: LocalStorage, ttl: number, a: { state: string; artifacts: Record<string, string> | null }) {
+export function assetMedia(storage: ObjectStorage, ttl: number, a: { state: string; artifacts: Record<string, string> | null }) {
   if (a.state !== "READY" || !a.artifacts) return null;
   return {
     proxy: a.artifacts.proxy ? storage.downloadUrl(a.artifacts.proxy, ttl) : null,

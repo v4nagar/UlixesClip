@@ -4,6 +4,8 @@ import { requireOrg } from "../auth.js";
 import { AppError, conflict, invalid, notFound } from "../errors.js";
 import { cancelPendingJobs, emit, enqueueJob } from "../events.js";
 import { idempotencyKey, withIdempotency } from "../idempotency.js";
+import { PartSizeError, PENDING_UPLOAD, UploadLostError, type UploadRef } from "../storage.js";
+import { storageInUse } from "../quota.js";
 import { ACCEPTED_MIME } from "./auth.js";
 
 const uuid = { type: "string", pattern: "^[0-9a-f-]{36}$" } as const;
@@ -11,6 +13,7 @@ const uuid = { type: "string", pattern: "^[0-9a-f-]{36}$" } as const;
 interface SessionRow {
   id: string;
   asset_id: string;
+  storage_upload_id: string;
   expected_size: number;
   part_size: number;
   part_count: number;
@@ -74,6 +77,15 @@ export async function uploadRoutes(app: FastifyInstance, { sql, cfg, storage }: 
       if (partCount > cfg.limits.maxParts) throw invalid("upload.too_many_parts", "File needs too many parts.");
       const filename = body.filename.replace(/[\u0000-\u001f\\/]/g, "_");
 
+      if (cfg.storageQuotaBytes !== null) {
+        const used = await storageInUse(sql);
+        if (used + body.size_bytes > cfg.storageQuotaBytes)
+          throw new AppError(507, "storage.quota_exceeded", "Storage is full. Delete old projects or sources, or ask the owner to raise the storage limit.", {
+            quota_bytes: cfg.storageQuotaBytes,
+            used_bytes: used,
+          });
+      }
+
       const r = await withIdempotency(
         sql,
         { orgId, actorId: req.user!.id, operation: "upload.create", key: idempotencyKey(req), body, status: 201 },
@@ -87,7 +99,7 @@ export async function uploadRoutes(app: FastifyInstance, { sql, cfg, storage }: 
                     now() + make_interval(days => ${cfg.limits.sourceRetentionDays}))`;
           const [s] = await tx<SessionRow[]>`
             INSERT INTO upload_sessions (organization_id, asset_id, storage_upload_id, expected_size, part_size, part_count, status, created_by, expires_at)
-            VALUES (${orgId}, ${assetId}, 'local', ${body.size_bytes}, ${partSizeBytes}, ${partCount}, 'OPEN', ${req.user!.id},
+            VALUES (${orgId}, ${assetId}, ${storage.driver === "local" ? "local" : PENDING_UPLOAD}, ${body.size_bytes}, ${partSizeBytes}, ${partCount}, 'OPEN', ${req.user!.id},
                     now() + ${`${cfg.limits.uploadSessionTtlHours} hours`}::interval)
             RETURNING *`;
           await emit(tx, { orgId, topic: "asset.uploading", resourceType: "asset", resourceId: assetId, payload: { state: "UPLOADING" } });
@@ -155,10 +167,20 @@ export async function uploadRoutes(app: FastifyInstance, { sql, cfg, storage }: 
 
       // Phase 2 (no transaction held): assemble the object and hash the actual bytes.
       const [asset] = await sql<{ object_key: string }[]>`SELECT object_key FROM assets WHERE organization_id = ${orgId} AND id = ${s.asset_id}`;
+      const ref: UploadRef = { sessionId: s.id, key: asset!.object_key, uploadId: s.storage_upload_id };
       let result: { size: number; sha256: string };
       try {
-        result = await storage.completeMultipart(s.id, s.part_count, asset!.object_key);
+        result = await storage.completeMultipart(ref, s.part_count, (n) => partSize(s, n));
       } catch (e) {
+        if (e instanceof PartSizeError) {
+          // Storage disagrees with the recorded parts (a part or the whole staged upload was lost): forget them so the
+          // client sends every part again (it re-reads completed_parts), then retries completion.
+          await sql`UPDATE upload_sessions SET status = 'OPEN', parts = '[]'::jsonb, updated_at = now(),
+                      storage_upload_id = CASE WHEN ${e instanceof UploadLostError} THEN ${PENDING_UPLOAD} ELSE storage_upload_id END
+                    WHERE organization_id = ${orgId} AND id = ${s.id} AND status = 'COMPLETING'`;
+          const all = Array.from({ length: Math.min(s.part_count, 100) }, (_, i) => i + 1);
+          throw conflict("upload.incomplete", `Storage does not hold every part (${e.message}). Upload the parts again.`, { missing_parts: all });
+        }
         await sql`UPDATE upload_sessions SET status = 'OPEN', updated_at = now() WHERE organization_id = ${orgId} AND id = ${s.id} AND status = 'COMPLETING'`;
         throw e;
       }
@@ -185,7 +207,7 @@ export async function uploadRoutes(app: FastifyInstance, { sql, cfg, storage }: 
         await emit(tx, { orgId, topic: "asset.validating", resourceType: "asset", resourceId: s.asset_id, payload: { state: "VALIDATING", job_id: job.id } });
         return row!;
       });
-      await storage.abortMultipart(s.id); // remove part files only after the commit
+      await storage.discardMultipart(ref); // remove staged parts only after the commit
       return view(done);
     },
   );
@@ -202,7 +224,8 @@ export async function uploadRoutes(app: FastifyInstance, { sql, cfg, storage }: 
         await cancelPendingJobs(tx, orgId, s.asset_id);
         await emit(tx, { orgId, topic: "asset.deleted", resourceType: "asset", resourceId: s.asset_id, payload: {} });
       });
-      await storage.abortMultipart(s.id);
+      const [a] = await sql<{ object_key: string }[]>`SELECT object_key FROM assets WHERE organization_id = ${orgId} AND id = ${s.asset_id}`;
+      await storage.discardMultipart({ sessionId: s.id, key: a!.object_key, uploadId: s.storage_upload_id });
       return reply.status(204).send();
     },
   );

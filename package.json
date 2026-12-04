@@ -43,6 +43,8 @@
     "fixtures:speech": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-speech-fixture.ps1",
     "bench:asr": "node scripts/run-py.mjs -m ulixes_media.bench --media .data/fixtures/three-habits.mp4 --ref fixtures/speech/three-habits.txt --out docs/evidence/m8/bench-asr.json",
     "bench": "node --env-file=.env scripts/bench.mjs .data/fixtures/three-habits.mp4 --out docs/evidence/m8/bench-system.json",
-    "preflight": "pnpm --filter @ulixes/api ops preflight"
+    "preflight": "pnpm --filter @ulixes/api ops preflight",
+    "storage:check": "pnpm --filter @ulixes/api storage:check",
+    "storage:check:worker": "node scripts/run-py.mjs -m ulixes_media.store_check"
   }
 }

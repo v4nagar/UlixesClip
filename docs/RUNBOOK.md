@@ -1,6 +1,6 @@
 # UlixesClip runbook
 
-How to inspect and recover the stack (one machine, PostgreSQL, local object storage; see docs/DEPLOYMENT.md).
+How to inspect and recover the stack (PostgreSQL, local or S3 object storage; see docs/DEPLOYMENT.md).
 All commands run from the repository root with `pnpm dev:db` running. `pnpm db:sql "<query>"` runs one SQL statement
 against `DATABASE_URL` and prints the rows; it is an operator tool with full database access, so use it with care.
 
@@ -188,6 +188,13 @@ while a backup runs may be missing from it; files under `.work-*` and `*.tmp` ar
 
 A cold copy of `.data` with everything stopped is still a valid fallback. Never copy `.data/postgres` while Postgres runs.
 
+**S3 storage (RunPod network volume).** The media objects are in the bucket, not on this machine, so `pnpm backup`
+refuses to run without `--no-objects` (it would otherwise produce a backup without media). Back up the database with
+`pnpm backup <dir> --no-objects`, then copy the bucket with any S3 tool, for example the AWS CLI:
+`aws s3 sync s3://<volume id> <dir>\objects --endpoint-url https://s3api-eu-ro-1.runpod.io --region EU-RO-1`
+(RunPod notes `sync` can struggle past ~10,000 files; copy `orgs/<workspace>` prefixes one at a time then). RunPod
+volumes have no versioning: a deleted object is gone, so keep these copies off the volume.
+
 ## Database encoding
 
 The database must be UTF-8 (captions and transcripts carry Hindi, emoji and other non-Latin text). The API refuses to
@@ -240,11 +247,39 @@ and answers 404 when no token is configured. The web app does not proxy it.
 | billing_webhooks_stuck | critical | a Stripe event has been unprocessed for 15 min | Billing looks wrong (plan or units) |
 | publish_unknown_result, publish_needs_reauth | warning | a YouTube post needs a person | A YouTube post needs attention |
 | credit_reservations_orphaned | warning | units still held 15 min after their project finished | Processing units (credits) |
-| storage_low / storage_low_critical | warning / critical | under 15 % / 5 % of the storage volume free | Deleting data and retention |
+| storage_low / storage_low_critical | warning / critical | under 15 % / 5 % free: of the disk (local storage) or of `STORAGE_QUOTA_GB` (S3 or when a cap is set) | Storage is full or S3 storage fails |
 | backup_stale | warning (critical in production) | no verified backup in the last 26 h | Back up and restore |
 
 `pnpm preflight [--production]` is the companion check for configuration; run it before every deployment
 (docs/DEPLOYMENT.md).
+
+## Storage is full or S3 storage fails
+
+Usage against the cap: `GET /metrics` (`ulixes_storage_used_bytes`, `ulixes_storage_quota_bytes`) or `pnpm ops:alarms`.
+The number is the sweeper's last measurement of the storage (`SELECT * FROM storage_usage`, refreshed every sweep, about
+every 10 minutes) plus uploads started since. When it reaches `STORAGE_QUOTA_GB`, new uploads get
+`507 storage.quota_exceeded`; editing, previews and exports of existing projects keep working.
+
+To make room: delete projects or sources (Deleting data and retention); the sweeper frees the bytes within ~10 minutes
+and the next measurement lowers the number. To raise the limit (RunPod): RunPod console -> Storage -> the volume ->
+increase its size (volumes can grow, not shrink; billed per GB), then raise `STORAGE_QUOTA_GB` to match and restart the
+API. Keep the cap a little below the volume size: previews and exports rendered since the last measurement are not yet
+counted, and RunPod does not check free space before writing.
+
+S3 errors (uploads failing with 503, workers failing jobs with storage errors, `/ready` showing `storage: unavailable`):
+
+1. `pnpm storage:check` (API path) and `pnpm storage:check:worker` (worker path) write, read and delete test objects
+   and print exactly which step fails, without printing secrets.
+2. `HTTP 403` / `InvalidAccessKeyId` / `SignatureDoesNotMatch`: the S3 API key was deleted or mistyped (RunPod console
+   -> Credentials -> S3 API keys; `S3_ACCESS_KEY_ID` is the `user_...` id, `S3_SECRET_ACCESS_KEY` the `rps_...` secret).
+   `RequestTimeTooSkewed`: fix the machine clock (RunPod allows 1 hour).
+3. `NoSuchBucket`: `S3_BUCKET` must be the volume id and `S3_ENDPOINT`/`S3_REGION` its datacenter.
+4. Uploads that were in progress when storage failed are recovered by the client: completion answers
+   `409 upload.incomplete` and the browser sends the parts again.
+
+Switching an installation between `local` and `s3` does not move existing files: copy `.data/objects/objects/*` into
+the bucket (same keys) with everything stopped, then change `STORAGE_DRIVER`. Uploads in progress during a switch fail
+and must be restarted.
 
 ## An API key leaked or misbehaves
 

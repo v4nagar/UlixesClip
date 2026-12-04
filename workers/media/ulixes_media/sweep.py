@@ -11,17 +11,18 @@ Soft deletion removes access immediately (API/DB); this sweeper does what must h
    once no live project uses the source), FAILED/CANCELED exports, superseded preview renders, orphaned `.work-*`
    directories of jobs that are no longer running, and object directories with no database row.
 
-Every filesystem decision is re-derived from the database each run, so a crash mid-sweep is harmless. One sweeper runs
-at a time (Postgres advisory lock). Paths are built from database UUIDs only, never from user input.
+5. measure how much the storage holds (storage_usage), which the API uses to enforce STORAGE_QUOTA_GB.
+
+Storage is reached through cfg.store (local directory or S3 bucket, store.py). Every storage decision is re-derived from
+the database each run, so a crash mid-sweep is harmless. One sweeper runs at a time (Postgres advisory lock). Keys are
+built from database UUIDs only, never from user input.
 """
 from __future__ import annotations
 
 import argparse
 import logging
 import re
-import shutil
 import time
-from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -36,24 +37,13 @@ WORK = re.compile(r"^\.work-([0-9a-f-]{36})$")
 PREVIEW = re.compile(r"^preview-r(\d+)\.mp4$")
 
 
-def _rm(path: Path, counts: dict[str, int], key: str) -> None:
-    if path.is_dir():
-        shutil.rmtree(path, ignore_errors=True)
-        if not path.exists():
-            counts[key] = counts.get(key, 0) + 1
-    elif path.exists():
-        try:
-            path.unlink()
-            counts[key] = counts.get(key, 0) + 1
-        except OSError as e:  # e.g. file still open on Windows; next sweep retries
-            log.warning("could not remove %s: %s", path, e)
+def _rm(store: Any, key: str, counts: dict[str, int], name: str) -> None:
+    if store.delete_prefix(key):
+        counts[name] = counts.get(name, 0) + 1
 
 
-def _old(path: Path, grace_s: float) -> bool:
-    try:
-        return time.time() - path.stat().st_mtime > grace_s
-    except FileNotFoundError:
-        return False
+def _old(entry: Any, grace_s: float) -> bool:
+    return time.time() - entry.mtime > grace_s
 
 
 def sweep(cfg: Config, conn: psycopg.Connection, *, grace_s: float = 3600.0) -> dict[str, int]:
@@ -68,6 +58,7 @@ def sweep(cfg: Config, conn: psycopg.Connection, *, grace_s: float = 3600.0) -> 
         _reconcile_credits(conn, counts)
         _trim_api_key_logs(conn, counts)
         _purge(cfg, conn, counts, grace_s)
+        _measure(cfg, conn)
         if counts:
             log.info("sweep: %s", counts)
         return counts
@@ -90,13 +81,11 @@ def _expire_uploads(cfg: Config, conn: psycopg.Connection, counts: dict[str, int
                 (r["organization_id"], r["asset_id"]))
         if rows:
             counts["uploads_expired"] = len(rows)
-    # Staging directories: keep only those of sessions that can still receive parts.
-    mp = cfg.storage_dir / "multipart"
-    if mp.is_dir():
-        live = {str(r["id"]) for r in conn.execute("SELECT id FROM upload_sessions WHERE status IN ('OPEN', 'COMPLETING')").fetchall()}
-        for d in mp.iterdir():
-            if d.is_dir() and UUID.match(d.name) and d.name not in live:
-                _rm(d, counts, "multipart_dirs_removed")
+    # Staged parts: keep only those of sessions that can still receive parts.
+    live = conn.execute("SELECT id, storage_upload_id FROM upload_sessions WHERE status IN ('OPEN', 'COMPLETING')").fetchall()
+    n = cfg.store.discard_stale_multipart({str(r["id"]) for r in live}, {r["storage_upload_id"] for r in live}, 3600.0)
+    if n:
+        counts["multipart_dirs_removed"] = n
 
 
 API_KEY_LOG_DAYS = 30
@@ -162,15 +151,15 @@ def _reconcile_credits(conn: psycopg.Connection, counts: dict[str, int]) -> None
 # ---------------------------------------------------------------- bytes
 
 def _purge(cfg: Config, conn: psycopg.Connection, counts: dict[str, int], grace_s: float) -> None:
-    root = cfg.storage_dir / "objects" / "orgs"
+    store = cfg.store
 
     # Deleted projects: their clips' previews and their exports.
     for p in conn.execute("SELECT organization_id, id FROM projects WHERE deleted_at IS NOT NULL AND purged_at IS NULL").fetchall():
         org = str(p["organization_id"])
         for c in conn.execute("SELECT id FROM clips WHERE organization_id = %s AND project_id = %s", (org, p["id"])).fetchall():
-            _rm(root / org / "clips" / str(c["id"]), counts, "clip_dirs_removed")
+            _rm(store, f"orgs/{org}/clips/{c['id']}", counts, "clip_dirs_removed")
             for e in conn.execute("SELECT id FROM exports WHERE organization_id = %s AND clip_id = %s", (org, c["id"])).fetchall():
-                _rm(root / org / "exports" / str(e["id"]), counts, "export_dirs_removed")
+                _rm(store, f"orgs/{org}/exports/{e['id']}", counts, "export_dirs_removed")
         with conn.transaction():
             conn.execute("""UPDATE exports e SET purged_at = now() FROM clips c
                             WHERE c.organization_id = %s AND c.project_id = %s AND e.organization_id = c.organization_id
@@ -181,17 +170,16 @@ def _purge(cfg: Config, conn: psycopg.Connection, counts: dict[str, int], grace_
     # Deleted sources: media always; the directory (incl. transcripts) once no live project uses the source.
     for a in conn.execute("SELECT organization_id, id FROM assets WHERE deleted_at IS NOT NULL AND purged_at IS NULL").fetchall():
         org, aid = str(a["organization_id"]), str(a["id"])
-        d = root / org / "assets" / aid
+        d = f"orgs/{org}/assets/{aid}"
         live = conn.execute("SELECT 1 FROM projects WHERE organization_id = %s AND asset_id = %s AND deleted_at IS NULL LIMIT 1",
                             (org, aid)).fetchone()
         if live:
-            if d.is_dir():
-                for f in d.iterdir():
-                    if f.name != "transcripts" and not WORK.match(f.name):
-                        _rm(f, counts, "source_files_removed")
+            for f in store.children(d):
+                if f.name != "transcripts" and not WORK.match(f.name):
+                    _rm(store, f"{d}/{f.name}", counts, "source_files_removed")
             continue  # transcripts stay readable for the live project; revisited each sweep
-        _rm(d, counts, "asset_dirs_removed")
-        if not d.exists():
+        _rm(store, d, counts, "asset_dirs_removed")
+        if not store.children(d):
             with conn.transaction():
                 conn.execute("UPDATE assets SET purged_at = now() WHERE organization_id = %s AND id = %s", (org, aid))
             counts["assets_purged"] = counts.get("assets_purged", 0) + 1
@@ -201,14 +189,15 @@ def _purge(cfg: Config, conn: psycopg.Connection, counts: dict[str, int], grace_
         """SELECT organization_id, id FROM exports
            WHERE purged_at IS NULL AND (deleted_at IS NOT NULL OR state IN ('FAILED', 'CANCELED'))
              AND updated_at < now() - make_interval(secs => %s)""", (grace_s,)).fetchall():
-        _rm(root / str(e["organization_id"]) / "exports" / str(e["id"]), counts, "export_dirs_removed")
+        _rm(store, f"orgs/{e['organization_id']}/exports/{e['id']}", counts, "export_dirs_removed")
         with conn.transaction():
             conn.execute("UPDATE exports SET purged_at = now() WHERE organization_id = %s AND id = %s", (e["organization_id"], e["id"]))
 
-    if not root.is_dir():
-        return
     running = {str(r["id"]) for r in conn.execute("SELECT id FROM jobs WHERE state = 'RUNNING'").fetchall()}
-    for org_dir in root.iterdir():
+    n = store.sweep_scratch(running, min(grace_s, 600))
+    if n:
+        counts["work_dirs_removed"] = counts.get("work_dirs_removed", 0) + n
+    for org_dir in store.children("orgs"):
         if not UUID.match(org_dir.name):
             continue
         org = org_dir.name
@@ -221,25 +210,38 @@ def _purge(cfg: Config, conn: psycopg.Connection, counts: dict[str, int], grace_
             str(r["id"]): (r["preview"] or {}).get("revision")
             for r in conn.execute("SELECT id, preview FROM clips WHERE organization_id = %s AND deleted_at IS NULL", (org,)).fetchall()
         }
+        kinds = {k.name for k in store.children(f"orgs/{org}") if k.is_dir}
         for kind, ids in known.items():
-            kdir = org_dir / kind
-            if not kdir.is_dir():
+            if kind not in kinds:
                 continue
-            for d in kdir.iterdir():
+            for d in store.children(f"orgs/{org}/{kind}"):
                 if not UUID.match(d.name):
                     continue
+                key = f"orgs/{org}/{kind}/{d.name}"
                 if d.name not in ids:
                     # Written by a job whose row never committed (or was removed): orphan after the grace period.
                     if _old(d, grace_s):
-                        _rm(d, counts, "orphan_dirs_removed")
+                        _rm(store, key, counts, "orphan_dirs_removed")
                     continue
-                for f in d.iterdir():
+                for f in store.children(key):
                     m = WORK.match(f.name)
                     if m and m.group(1) not in running and _old(f, min(grace_s, 600)):
-                        _rm(f, counts, "work_dirs_removed")  # crashed or killed job left its scratch directory
+                        _rm(store, f"{key}/{f.name}", counts, "work_dirs_removed")  # crashed or killed job left its scratch directory
                     pm = PREVIEW.match(f.name) if kind == "clips" else None
                     if pm and d.name in current_preview and int(pm.group(1)) != current_preview[d.name] and _old(f, grace_s):
-                        _rm(f, counts, "superseded_previews_removed")
+                        _rm(store, f"{key}/{f.name}", counts, "superseded_previews_removed")
+
+
+def _measure(cfg: Config, conn: psycopg.Connection) -> None:
+    """Records how much the storage holds; the API adds uploads started since then (STORAGE_QUOTA_GB)."""
+    started = conn.execute("SELECT now() AS t").fetchone()["t"]  # uploads from here on are counted by the API
+    used, count = cfg.store.usage()
+    with conn.transaction():
+        conn.execute(
+            """INSERT INTO storage_usage (id, driver, used_bytes, object_count, measured_at) VALUES (1, %s, %s, %s, %s)
+               ON CONFLICT (id) DO UPDATE SET driver = EXCLUDED.driver, used_bytes = EXCLUDED.used_bytes,
+                 object_count = EXCLUDED.object_count, measured_at = EXCLUDED.measured_at""",
+            (cfg.store.driver, used, count, started))
 
 
 def main() -> None:

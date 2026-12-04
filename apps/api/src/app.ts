@@ -1,8 +1,7 @@
 import cookie from "@fastify/cookie";
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { access, mkdir } from "node:fs/promises";
-import { constants } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import type { Sql } from "postgres";
 import { csrfGuard, sessionResolver, type RouteAccess } from "./auth.js";
 import type { RouteInfo } from "./openapi.js";
@@ -20,19 +19,19 @@ import { storageRoutes } from "./routes/storage.js";
 import { uploadRoutes } from "./routes/uploads.js";
 import { apiKeyRoutes } from "./routes/apikeys.js";
 import { DEFAULT_THRESHOLDS, evaluate, prometheus, snapshot } from "./ops/alarms.js";
-import { LocalStorage } from "./storage.js";
+import { createStorage, type ObjectStorage } from "./storage.js";
 
 const safeEqual = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 export interface Deps {
   cfg: Config;
   sql: Sql;
-  storage: LocalStorage;
+  storage: ObjectStorage;
 }
 
 export async function buildApp(cfg: Config, sql: Sql, opts: { logger?: boolean } = {}): Promise<FastifyInstance> {
-  await mkdir(cfg.storageDir, { recursive: true });
-  const storage = new LocalStorage(cfg.storageDir, cfg.authSecret, cfg.publicApiBase);
+  if (cfg.storageDriver === "local") await mkdir(cfg.storageDir, { recursive: true });
+  const storage = createStorage(cfg);
   const deps: Deps = { cfg, sql, storage };
 
   const app = Fastify({
@@ -71,7 +70,7 @@ export async function buildApp(cfg: Config, sql: Sql, opts: { logger?: boolean }
       checks.database = "unavailable";
     }
     try {
-      await access(cfg.storageDir, constants.W_OK);
+      await storage.check();
       checks.storage = "ok";
     } catch {
       checks.storage = "unavailable";

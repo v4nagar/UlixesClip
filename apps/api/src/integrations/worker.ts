@@ -1,6 +1,6 @@
 import { connect } from "@ulixes/db";
 import { loadConfig } from "../config.js";
-import { LocalStorage } from "../storage.js";
+import { createStorage, type ObjectStorage } from "../storage.js";
 import { reconcileAll } from "./billing.js";
 import { finalFailure, runPublishJob } from "./publisher.js";
 import { claim, recoverStale, WORKER_ID } from "./queue.js";
@@ -16,7 +16,7 @@ const TYPES = ["publish.upload"];
 const STALE_AFTER_S = Number(process.env.STALE_AFTER_SECONDS ?? 120);
 const RECONCILE_EVERY_MS = Number(process.env.BILLING_RECONCILE_MINUTES ?? 60) * 60_000;
 
-export async function runOnce(deps: { sql: ReturnType<typeof connect>; cfg: ReturnType<typeof loadConfig>; storage: LocalStorage; google: GoogleClient }): Promise<boolean> {
+export async function runOnce(deps: { sql: ReturnType<typeof connect>; cfg: ReturnType<typeof loadConfig>; storage: ObjectStorage; google: GoogleClient }): Promise<boolean> {
   const { sql, cfg, storage, google } = deps;
   for (const j of await recoverStale(sql, TYPES, STALE_AFTER_S)) {
     await finalFailure(sql, j.organization_id, j.resource_id, { code: "worker.lost", message: "The publishing worker stopped while uploading." });
@@ -35,7 +35,7 @@ export async function runOnce(deps: { sql: ReturnType<typeof connect>; cfg: Retu
 async function main() {
   const cfg = loadConfig();
   const sql = connect(cfg.databaseUrl);
-  const storage = new LocalStorage(cfg.storageDir, cfg.authSecret, cfg.publicApiBase);
+  const storage = createStorage(cfg);
   const google = new GoogleClient(cfg.google);
   const stripe = new StripeClient(cfg.billing);
   const once = process.argv.includes("--once");

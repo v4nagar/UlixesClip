@@ -1,6 +1,6 @@
 # Supported features
 
-Status of every user-facing capability as of M8 (2026-12-03). Statuses:
+Status of every user-facing capability as of 2026-12-05 (M9 + S3 storage). Statuses:
 
 - **working**: built, and verified by automated tests and a live run on this machine (evidence in [BUILD_STATUS.md](BUILD_STATUS.md)).
 - **experimental**: built and tested, but only on synthetic input or against local fakes of a provider; do not promise it to customers yet.
@@ -78,5 +78,6 @@ Limits are the configured defaults (see `.env.example`) or measured values from 
 | Alarms (`pnpm ops:alarms`, `/metrics` for Prometheus) | working | Needs an external scheduler or scraper to page anyone; nothing pages by itself |
 | Deployment preflight (`pnpm preflight --production`) | working | |
 | Container images and compose file | experimental | Written, never built (no Docker on the build machine) |
-| Cloud object storage | unimplemented | Only the local filesystem driver works; API and worker must share a directory |
+| S3 object storage (RunPod network volume `ulixesclip-storage`, 50 GB, EU-RO-1) | experimental | `STORAGE_DRIVER=s3`; uploads and downloads stream through the API (no pre-signed URLs). Verified end to end against moto, an S3 emulator (upload → clips → export → download → deletion sweep, [evidence](evidence/s3/e2e-moto.log)); the live RunPod check (`pnpm storage:check`) waits for the owner's S3 API key |
+| Storage cap (`STORAGE_QUOTA_GB`) | working | New uploads past the cap are refused with 507; measured every sweep (~10 min), so recent previews/exports can overshoot briefly |
 | Horizontal scaling (several API or worker processes) | experimental | Job claiming is safe by design (row locks); never load-tested with more than one worker |

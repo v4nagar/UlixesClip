@@ -36,6 +36,15 @@ const withDb = (url: string, db: string) => {
   u.pathname = `/${db}`;
   return u.toString();
 };
+// With S3 storage the objects are not on this machine: a backup would silently contain the database only (D-042).
+if ((cmd === "backup" || cmd === "restore") && process.env.STORAGE_DRIVER === "s3" && !args.includes("--no-objects")) {
+  console.error(
+    `STORAGE_DRIVER=s3: media objects live in the bucket, not in ${storageDir}, so pnpm ${cmd} cannot include them.
+` +
+      `Run it with --no-objects (database only) and copy the bucket separately (RUNBOOK: Back up and restore, S3 storage).`,
+  );
+  process.exit(2);
+}
 const sql = connect();
 try {
   if (cmd === "migrate") {

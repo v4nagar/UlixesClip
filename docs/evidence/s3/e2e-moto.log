@@ -1,0 +1,22 @@
+# Full journey on STORAGE_DRIVER=s3 against moto (S3 emulator), 2026-12-05. API :4100 + media worker, scratch DB.
+# node scripts/e2e-m9.mjs .data/fixtures/three-habits.mp4 (93 s speech, 32.2 MB)
+PASS write key created and shown once
+PASS upload of 32.2 MB completed with the key (4 parts)
+PASS asset validated: 93.2 s
+PASS project created; retry with the same Idempotency-Key returned the same project
+PASS project READY
+PASS 2 clip(s) suggested
+PASS export READY for r1
+PASS downloaded export decodes: 38.967 s = composition
+PASS quota headers present (limit 600, remaining 575)
+PASS GET /v1/me refused for keys (403 api_key.route_not_allowed)
+PASS GET /v1/api-keys refused for keys (403 api_key.route_not_allowed)
+PASS GET /v1/orgs/current/members refused for keys (403 api_key.route_not_allowed)
+PASS GET /v1/billing refused for keys (403 api_key.route_not_allowed)
+PASS request log: 111 entries, route patterns only, no secret
+PASS revoked key refused on the next request
+all checks passed
+
+# then: project + source soft-deleted, python -m ulixes_media.sweep --grace 0
+{'multipart_dirs_removed': 1, 'clip_dirs_removed': 2, 'export_dirs_removed': 1, 'projects_purged': 1, 'asset_dirs_removed': 1, 'assets_purged': 1}
+bucket after sweep: 0 objects, 0 bytes; open multipart uploads: 0; storage_usage: s3, 0 bytes, 0 objects

@@ -168,6 +168,19 @@ describe("STORAGE_DRIVER", () => {
     const { loadConfig } = await import("../../src/config.js");
     const base = { DATABASE_URL: "postgres://x@127.0.0.1:1/none" };
     expect(loadConfig({ ...base, STORAGE_DRIVER: "local" }).storageDir).toBeTruthy();
-    expect(() => loadConfig({ ...base, STORAGE_DRIVER: "s3" })).toThrow(/not implemented/);
+    expect(() => loadConfig({ ...base, STORAGE_DRIVER: "gcs" })).toThrow(/not supported/);
+  });
+
+  it("s3 needs every connection setting, and the quota is a positive size", async () => {
+    const { loadConfig } = await import("../../src/config.js");
+    const s3 = { DATABASE_URL: "postgres://x@127.0.0.1:1/none", STORAGE_DRIVER: "s3", S3_ENDPOINT: "https://s3api-eu-ro-1.runpod.io", S3_REGION: "EU-RO-1", S3_BUCKET: "vol" };
+    expect(() => loadConfig(s3)).toThrow(/S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY/);
+    const ok = loadConfig({ ...s3, S3_ACCESS_KEY_ID: "user_fake", S3_SECRET_ACCESS_KEY: "rps_fake", STORAGE_QUOTA_GB: "50" });
+    expect(ok.storageDriver).toBe("s3");
+    expect(ok.s3?.bucket).toBe("vol");
+    expect(ok.storageQuotaBytes).toBe(50 * 1024 ** 3);
+    expect(loadConfig({ DATABASE_URL: "postgres://x@127.0.0.1:1/none" }).storageQuotaBytes).toBeNull();
+    expect(() => loadConfig({ DATABASE_URL: "postgres://x@127.0.0.1:1/none", STORAGE_QUOTA_GB: "0" })).toThrow(/STORAGE_QUOTA_GB/);
+    expect(() => loadConfig({ ...s3, S3_ACCESS_KEY_ID: "user_fake", S3_SECRET_ACCESS_KEY: "rps_fake", UPLOAD_PART_BYTES: String(600 * 1024 ** 2) })).toThrow(/500 MB/);
   });
 });

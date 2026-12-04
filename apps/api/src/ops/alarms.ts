@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Sql } from "postgres";
 import { loadMigrations } from "@ulixes/db";
 import type { Config } from "../config.js";
+import { storageInUse } from "../quota.js";
 
 /**
  * Operational alarms (spec §16 M8). One evaluation feeds both `GET /metrics` (Prometheus text) and `pnpm ops:alarms`
@@ -62,6 +63,9 @@ export interface Snapshot {
   credit_reservations_orphaned: number;
   storage_free_fraction: number;
   storage_free_bytes: number;
+  /** Bytes stored (last measurement + uploads since) and the configured cap (0 = no cap). */
+  storage_used_bytes: number;
+  storage_quota_bytes: number;
   backup_last_verified_age_hours: number;
 }
 
@@ -101,14 +105,18 @@ export async function snapshot(sql: Sql, cfg: Config, opts: { backupDir: string;
     credit_reservations_orphaned: 0,
     storage_free_fraction: 1,
     storage_free_bytes: 0,
+    storage_used_bytes: 0,
+    storage_quota_bytes: cfg.storageQuotaBytes ?? 0,
     backup_last_verified_age_hours: await newestVerifiedBackupAgeHours(opts.backupDir, now),
   };
-  try {
-    const fs = await statfs(cfg.storageDir);
-    s.storage_free_bytes = Number(fs.bavail) * Number(fs.bsize);
-    s.storage_free_fraction = Number(fs.blocks) ? Number(fs.bavail) / Number(fs.blocks) : 0;
-  } catch {
-    s.storage_free_fraction = 0;
+  if (cfg.storageDriver === "local") {
+    try {
+      const fs = await statfs(cfg.storageDir);
+      s.storage_free_bytes = Number(fs.bavail) * Number(fs.bsize);
+      s.storage_free_fraction = Number(fs.blocks) ? Number(fs.bavail) / Number(fs.blocks) : 0;
+    } catch {
+      s.storage_free_fraction = 0;
+    }
   }
   try {
     const [e] = await sql<{ enc: string }[]>`SELECT pg_encoding_to_char(encoding) AS enc FROM pg_database WHERE datname = current_database()`;
@@ -116,6 +124,16 @@ export async function snapshot(sql: Sql, cfg: Config, opts: { backupDir: string;
     s.database_utf8 = e?.enc === "UTF8" ? 1 : 0;
   } catch {
     return s;
+  }
+  // The storage cap (STORAGE_QUOTA_GB) is the limit that matters for a fixed-size volume such as RunPod's.
+  s.storage_used_bytes = await storageInUse(sql);
+  if (cfg.storageQuotaBytes) {
+    const free = Math.max(0, cfg.storageQuotaBytes - s.storage_used_bytes);
+    const frac = free / cfg.storageQuotaBytes;
+    if (cfg.storageDriver !== "local" || frac < s.storage_free_fraction) {
+      s.storage_free_fraction = frac;
+      s.storage_free_bytes = free;
+    }
   }
   const applied = new Map((await sql<{ version: string; checksum: string }[]>`SELECT version, checksum FROM schema_migrations`).map((r) => [r.version, r.checksum]));
   for (const m of loadMigrations()) {
@@ -180,8 +198,8 @@ export function evaluate(s: Snapshot, t: Thresholds, cfg: Pick<Config, "env">): 
     a("publish_unknown_result", "warning", s.publish_needs_person > 0, s.publish_needs_person, 0, "Posts need a person to confirm whether they reached YouTube", "A YouTube post needs attention"),
     a("publish_needs_reauth", "warning", s.publish_needs_reauth > 0, s.publish_needs_reauth, 0, "Posts wait for a channel to be reconnected", "A YouTube post needs attention"),
     a("credit_reservations_orphaned", "warning", s.credit_reservations_orphaned > 0, s.credit_reservations_orphaned, 0, "Unit reservations outlived their project (the sweeper should settle them)", "Processing units (credits)"),
-    a("storage_low_critical", "critical", s.storage_free_fraction < t.diskFreeCritFraction, s.storage_free_fraction, t.diskFreeCritFraction, "Storage volume almost full", "Deleting data and retention"),
-    a("storage_low", "warning", s.storage_free_fraction < t.diskFreeWarnFraction, s.storage_free_fraction, t.diskFreeWarnFraction, "Storage volume low on space", "Deleting data and retention"),
+    a("storage_low_critical", "critical", s.storage_free_fraction < t.diskFreeCritFraction, s.storage_free_fraction, t.diskFreeCritFraction, "Storage almost full", "Storage is full or S3 storage fails"),
+    a("storage_low", "warning", s.storage_free_fraction < t.diskFreeWarnFraction, s.storage_free_fraction, t.diskFreeWarnFraction, "Storage low on space", "Storage is full or S3 storage fails"),
     a(
       "backup_stale",
       cfg.env === "production" ? "critical" : "warning",

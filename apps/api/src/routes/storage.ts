@@ -1,14 +1,14 @@
 /**
- * Signed-URL endpoints for the local storage driver. Authorization happened when the URL was
- * issued (tenant + role checked); these routes only verify the HMAC signature and expiry.
+ * Signed-URL endpoints for every storage driver: the API streams bytes to and from the backend (local files or S3).
+ * Authorization happened when the URL was issued (tenant + role checked); these routes only verify the HMAC
+ * signature and expiry.
  * Already-issued URLs stay valid until expiry (documented spec behaviour); revocation of
  * deleted media is enforced here by re-checking the asset's deleted_at before serving.
  */
-import { createReadStream } from "node:fs";
 import type { FastifyInstance } from "fastify";
 import type { Deps } from "../app.js";
 import { AppError, notFound } from "../errors.js";
-import { PartSizeError } from "../storage.js";
+import { ObjectMissingError, PartSizeError, PENDING_UPLOAD, type UploadRef } from "../storage.js";
 import { partSize } from "./uploads.js";
 
 const MIME_BY_SUFFIX: Record<string, string> = { ".mp4": "video/mp4", ".jpg": "image/jpeg", ".json": "application/json", ".srt": "application/x-subrip", ".vtt": "text/vtt" };
@@ -17,6 +17,14 @@ export async function storageRoutes(app: FastifyInstance, { sql, storage }: Deps
   // Raw request bodies for part uploads (no JSON parsing, no buffering).
   app.addContentTypeParser("*", (_req, payload, done) => done(null, payload));
 
+  const read = async (key: string, range?: { start: number; end: number }) => {
+    try {
+      return await storage.readStream(key, range);
+    } catch (e) {
+      if (e instanceof ObjectMissingError) throw notFound("object");
+      throw e;
+    }
+  };
   const denied = () => new AppError(403, "storage.signature_invalid", "This link is invalid or has expired.");
 
   app.put<{ Params: { session: string; n: string }; Querystring: { exp?: string; sig?: string } }>(
@@ -27,15 +35,30 @@ export async function storageRoutes(app: FastifyInstance, { sql, storage }: Deps
       if (!storage.verify("PUT", path, req.query.exp, req.query.sig)) throw denied();
       const n = Number(req.params.n);
       const [s] = await sql`
-        SELECT u.organization_id, u.id, u.status, u.expected_size, u.part_size, u.part_count, a.deleted_at
+        SELECT u.organization_id, u.id, u.status, u.expected_size, u.part_size, u.part_count, u.storage_upload_id, a.object_key, a.deleted_at
         FROM upload_sessions u JOIN assets a ON a.organization_id = u.organization_id AND a.id = u.asset_id
         WHERE u.id = ${req.params.session}`;
       if (!s || s.deleted_at) throw notFound("upload");
       if (s.status !== "OPEN") throw new AppError(409, "upload.not_open", `Upload is ${s.status}.`);
       if (!Number.isInteger(n) || n < 1 || n > s.part_count) throw new AppError(422, "upload.part_out_of_range", "Part number out of range.");
+      // The backend's multipart upload is created by the first part that arrives. Parts can arrive in parallel:
+      // exactly one creation is recorded and any other is aborted.
+      let uploadId: string = s.storage_upload_id;
+      if (uploadId === PENDING_UPLOAD) {
+        const mine = await storage.beginMultipart(s.object_key);
+        const [won] = await sql`UPDATE upload_sessions SET storage_upload_id = ${mine}, updated_at = now()
+                                WHERE id = ${s.id} AND storage_upload_id = ${PENDING_UPLOAD} RETURNING storage_upload_id`;
+        if (won) uploadId = mine;
+        else {
+          await storage.discardMultipart({ sessionId: s.id, key: s.object_key, uploadId: mine });
+          const [cur] = await sql`SELECT storage_upload_id FROM upload_sessions WHERE id = ${s.id}`;
+          uploadId = cur!.storage_upload_id;
+        }
+      }
+      const ref: UploadRef = { sessionId: s.id, key: s.object_key, uploadId };
       let info;
       try {
-        info = await storage.writePart(s.id, n, req.raw, partSize(s as never, n));
+        info = await storage.writePart(ref, n, req.raw, partSize(s as never, n));
       } catch (e) {
         if (e instanceof PartSizeError) throw new AppError(422, "upload.part_size", e.message);
         throw new AppError(503, "upload.part_interrupted", "The part transfer was interrupted. Retry this part.", {}, true);
@@ -87,9 +110,9 @@ export async function storageRoutes(app: FastifyInstance, { sql, storage }: Deps
       end = Math.min(end, st.size - 1);
       if (start > end) return reply.status(416).header("content-range", `bytes */${st.size}`).send();
       reply.status(206).header("content-range", `bytes ${start}-${end}/${st.size}`).header("content-length", end - start + 1);
-      return reply.send(createReadStream(storage.objectPath(key), { start, end }));
+      return reply.send(await read(key, { start, end }));
     }
     reply.header("content-length", st.size);
-    return reply.send(createReadStream(storage.objectPath(key)));
+    return reply.send(await read(key));
   });
 }
