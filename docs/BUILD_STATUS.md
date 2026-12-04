@@ -1,8 +1,10 @@
 # Build status
 
-Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last updated 2026-12-03 (M9 Developer API).
+Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last updated 2026-12-04 (M9 highlight reels, split-screen and outbound webhooks implementations; manual acceptance pending).
 
 ## Milestones
+
+Hosting update (2026-12-04): independent frontend/backend source exports and instructions are available through `pnpm package:hosting`; see [SEPARATE_HOSTING.md](SEPARATE_HOSTING.md). Both exported Node production builds passed. Docker and target-server operation remain unverified.
 
 | Milestone | Status | Notes |
 |---|---|---|
@@ -16,6 +18,20 @@ Statuses: `not_started`, `in_progress`, `blocked_external`, `verified`. Last upd
 | M7 Commercial integrations | blocked_external | Implemented and tested against local fakes of the documented Stripe and Google/YouTube APIs: signed, idempotent, reorder-safe webhooks with reconciliation (PAY-01), entitlements enforced at project creation and in the worker's job claim, YouTube OAuth + PKCE with sealed tokens and revocation, approval → schedule (time zones, DST) → resumable upload → processing → published, lost-reply reconciliation and UNKNOWN_EXTERNAL_RESULT (PUB-01). **The gate needs real sandbox evidence, which needs credentials the owner has not provided yet** (itemised under External integrations). Nothing was simulated as a sandbox success. |
 | M8 Production readiness and measurement | blocked_external | All M8 work done with evidence (benchmarks, verified backup/restore, production-build run, preflight, alarms, runbooks, OpenAPI, seed, fixture manifest, 5 defects fixed incl. 1 critical). The gate (Level B readiness) waits on M7 sandbox evidence (credentials deferred by the owner), real-speech accuracy, and a first container build. |
 | M9 module 1: Developer API | verified | Spec §13 evidence met: authorization, rate and idempotency tests on real Postgres (10), the tenant sweep now covers key routes, and a live journey (upload → project → export → download) ran with only an API key through the web proxy (15/15). Keys hashed, scoped, bound to the creator's role, quota-limited, logged. |
+
+### M9 module 2: outbound webhooks (2026-12-04)
+
+Status: `in_progress` — code implemented; local automated validation recorded in [WORK_RECORD.md](WORK_RECORD.md). Browser acceptance and a real HTTPS receiver run remain pending owner configuration/testing. M7/M8 gates remain blocked.
+
+Migration 0010 captures project/export terminal events transactionally. Admin API and Settings controls create encrypted signing secrets, disable endpoints, inspect delivery results and retry failures. The integrations worker signs raw payloads, retries transient failures, recovers expired leases and fences stale results. Destination validation pins a public IPv4 address per attempt. See [receiver contract and manual checklist](outbound-webhooks.md); D-042 records limits and choices. No external provider was contacted and `.env` was not changed.
+
+### M9 module 3: split-screen layouts (2026-12-04)
+
+Status: `in_progress` — implementation complete; manual browser and real-footage acceptance pending. Version-2 compositions add two fixed source rectangles in stacked/side-by-side panels. Version-1 clips remain valid. Typed `layout.set` operations support the existing revision queue, undo/redo and exact-revision exports. Rendering fits panels without stretching, keeps one source audio track and applies captions after stacking. Seven synthetic layout tests pass, including preview/final pixel checks, caption safe areas, rational frame counts and tiny rectangles. See [workflow and limits](split-screen-layouts.md), D-043 and [work record](WORK_RECORD.md).
+
+### M9 module 4: highlight reels (2026-12-04)
+
+Status: `in_progress` — manual same-source reel builder implemented; browser acceptance and human review of chronology/meaning remain pending. The existing typed edit path now accepts an ordered span list in one undoable save. UI supports marking ranges against source playback, surrounding transcript/context, add/remove/reorder/sort, explicit source times and out-of-order notices. Existing captions, split-screen, gain and exact-revision exports apply. New tests cover operation validation, persistence/history, and real reordered/repeated MP4 pixels and subtitle timing. See [highlight-reels.md](highlight-reels.md), D-044 and [work record](WORK_RECORD.md). Further Developer API/webhook work is deferred at the owner's request.
 
 ## Environment
 Windows 10, i5-6300U 4 threads, 16 GB RAM, no GPU. Node 24.22.1, pnpm 10.34.3, Python 3.13.7,
@@ -132,7 +148,7 @@ whole project is complete; everything else below ran on this machine.
 | Backups and restores | `pnpm backup` / `backup:verify` / `restore`; `backup.log`, `backup-verify.log`; `packages/db/test/integration/backup.test.ts` | Online backup 8.6 s, verified restore 10.2 s: 29/29 tables identical, 143/143 objects, 0 dangling references. Tests: Unicode round trip, tamper/missing-object/dangling-reference detection, refusal of corrupt backups, non-empty targets and unknown schemas |
 | Deployment configuration | `pnpm preflight --production` (`preflight-production.txt`), [DEPLOYMENT.md](DEPLOYMENT.md), `prod-build.log`, `prod-smoke.txt`, `prod-e2e-m4.log` | Production builds started with `pnpm start:*` under `NODE_ENV=production`: preflight 0 failed (1 expected warning: superuser role on the embedded database); ops endpoints 404 through the web proxy; `/metrics` 401 without or with a wrong token, 200 with it; CSRF and foreign Origin refused; session cookie HttpOnly + Secure + SameSite=Lax; full edit/export journey 20/20. **Container files are written but were never built (no Docker here)** |
 | Secrets | `scripts/secrets-scan.mjs` in `pnpm check`; preflight | 288 files, no credentials; a planted canary is caught; preflight never prints secret values (unit test) |
-| Alarms | `pnpm ops:alarms`, `GET /metrics`; `apps/api/test/{unit,integration}/ops.test.ts`; `alarms.txt` | 16 alarms, each tied to an existing RUNBOOK section (test-enforced); alarms fire on real database states and clear; currently none firing |
+| Alarms | `pnpm ops:alarms`, `GET /metrics`; `backend/api/test/{unit,integration}/ops.test.ts`; `alarms.txt` | 16 alarms, each tied to an existing RUNBOOK section (test-enforced); alarms fire on real database states and clear; currently none firing |
 | Migration recovery | `backup.test.ts` (migration block), RUNBOOK "Upgrades and migrations" | Non-UTF-8 database refused; a failing migration rolls back the whole batch; edited migrations refused; concurrent migrators apply once |
 | Operating runbooks | [RUNBOOK.md](RUNBOOK.md) | New: Back up and restore, Database encoding, Upgrades and migrations, Alarms |
 | Critical defects resolved | see below | 5 fixed, 0 known open critical defects |
@@ -161,7 +177,7 @@ retention or business potential.
 
 | Evidence | Result |
 |---|---|
-| `apps/api/test/integration/apikeys.test.ts` (real Postgres) | 10 passed: key shown once and stored as a hash; only admins manage keys; keys refused on account/member/billing/publishing/key routes; no cookie, CSRF or workspace header needed; read scope cannot write; idempotent replay and 409 on a changed body; bound to one workspace (other workspace 404, no leak); malformed, wrong-secret, revoked and expired keys 401; a Bearer header never falls back to a cookie; creator demoted → narrowed, creator removed → 401; quota: 3/min gives 200×3 then 429 with Retry-After and rate headers; request log with route patterns and error codes, no secret, not readable by another workspace; 20-key cap |
+| `backend/api/test/integration/apikeys.test.ts` (real Postgres) | 10 passed: key shown once and stored as a hash; only admins manage keys; keys refused on account/member/billing/publishing/key routes; no cookie, CSRF or workspace header needed; read scope cannot write; idempotent replay and 409 on a changed body; bound to one workspace (other workspace 404, no leak); malformed, wrong-secret, revoked and expired keys 401; a Bearer header never falls back to a cookie; creator demoted → narrowed, creator removed → 401; quota: 3/min gives 200×3 then 429 with Retry-After and rate headers; request log with route patterns and error codes, no secret, not readable by another workspace; 20-key cap |
 | AUTH-01/02 sweep (`api.test.ts`) | `/v1/api-keys/:id/*` covered: other tenant 404, viewer 403 |
 | OpenAPI | 37 operations accept keys (16 read, 21 write) with `x-api-key-scope`; a unit test checks the document matches enforcement |
 | Worker sweep | request logs trimmed after 30 days, quota windows after 1 hour (`test_reliability.py`) |

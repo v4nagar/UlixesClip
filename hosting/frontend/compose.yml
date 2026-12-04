@@ -1,0 +1,9 @@
+name: ulixes-frontend
+services:
+  frontend:
+    build:
+      context: .
+      args:
+        API_INTERNAL_URL: ${API_INTERNAL_URL:?set the backend address in .env}
+    ports: ["${FRONTEND_BIND_IP:-127.0.0.1}:3000:3000"]
+    restart: unless-stopped

@@ -101,10 +101,9 @@ Resolve current image versions and licenses before pinning. GPU support is optio
 Do not put long-running media work in HTTP request handlers. The API authenticates, validates, writes transactions, and starts workflows. Workers handle expensive processing. Redis may be added for rate limiting or disposable caching; it is not the authoritative job or billing database.
 
 ```text
-apps/
-  web/
+frontend/                # Next.js UI
+backend/
   api/
-workers/
   media/                 # Python package: workflows, ingest, ASR, curation, render
 packages/
   contracts/             # Canonical JSON schemas + generated TS/Python bindings

@@ -32,6 +32,15 @@ export function applyOperation(current: Composition, op: EditOperation, ctx: App
   const p = op.payload as Record<string, any>;
 
   switch (op.type) {
+    case "layout.set":
+      if (p.layout === null) {
+        delete next.layout;
+        next.schema_version = 1;
+      } else {
+        next.layout = structuredClone(p.layout);
+        next.schema_version = 2;
+      }
+      break;
     case "caption.replace_text": {
       if (ctx.knownWordIds && !ctx.knownWordIds.has(p.word_id)) {
         throw new TimelineError("caption.unknown_word", `unknown word id ${p.word_id}`);
@@ -58,6 +67,16 @@ export function applyOperation(current: Composition, op: EditOperation, ctx: App
     case "timeline.reorder":
       reorder(next, p.span_ids);
       break;
+    case "timeline.set_spans": {
+      const spans = structuredClone(p.spans) as Span[];
+      // Retained IDs keep framing, restricted to the new interval. New moments use fit.
+      next.crop_tracks = spans.flatMap((s) => {
+        const track = current.crop_tracks.find((t) => t.span_id === s.id);
+        return track ? [{ ...structuredClone(track), keyframes: sliceKeyframes(track.keyframes, s.source_start_us, s.source_end_us) }] : [];
+      });
+      next.spans = spans;
+      break;
+    }
     case "crop.set_keyframe":
       setKeyframe(next, p.span_id, p.keyframe);
       break;

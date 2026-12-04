@@ -1,9 +1,9 @@
-// Creates workers/media/.venv and installs the media worker package with dev extras.
+// Creates backend/media/.venv and installs the media worker package with dev extras.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-const dir = join("workers", "media");
+const dir = join("backend", "media");
 const venv = join(dir, ".venv");
 const py = process.platform === "win32" ? join(venv, "Scripts", "python.exe") : join(venv, "bin", "python");
 const run = (cmd, args) => {

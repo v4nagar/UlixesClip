@@ -13,13 +13,27 @@ export type EditOperation = {
     | "timeline.trim"
     | "timeline.remove_span"
     | "timeline.reorder"
+    | "timeline.set_spans"
     | "crop.set_keyframe"
+    | "layout.set"
     | "audio.set_gain"
     | "revision.restore"
     | "revision.undo"
     | "revision.redo";
   payload: {};
 } & (
+  | {
+      type?: "timeline.set_spans";
+      payload?: {
+        spans: Spans;
+      };
+    }
+  | {
+      type?: "layout.set";
+      payload?: {
+        layout: Layout | null;
+      };
+    }
   | {
       type?: "caption.replace_text";
       payload?: {
@@ -107,7 +121,31 @@ export type Id = string;
  * via the `definition` "time_us".
  */
 export type TimeUs = number;
+/**
+ * @minItems 1
+ * @maxItems 500
+ */
+export type Spans = {
+  id: string;
+  source_start_us: number;
+  source_end_us: number;
+}[];
 
+export interface Layout {
+  mode: "stacked" | "side_by_side";
+  /**
+   * Ordered top/bottom or left/right source rectangles, held for the whole clip. Each is fitted without distortion into its panel.
+   *
+   * @minItems 2
+   * @maxItems 2
+   */
+  panels: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }[];
+}
 export interface CaptionStyle {
   font_asset_id: string;
   font_size_px: number;

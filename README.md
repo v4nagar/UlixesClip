@@ -11,6 +11,9 @@ that you can correct, trim, reorder, reframe and export — running entirely on 
 - Measured speed and accuracy on this hardware: [docs/BENCHMARK.md](docs/BENCHMARK.md)
 - Deploying (verified as processes; containers written but unbuilt): [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
 - HTTP API (generated): [docs/openapi.json](docs/openapi.json); using it with API keys: [docs/developer-api.md](docs/developer-api.md)
+- Outbound webhooks: [setup and receiver contract](docs/outbound-webhooks.md); [manager work record](docs/WORK_RECORD.md)
+- Split-screen: [editor workflow and limits](docs/split-screen-layouts.md)
+- Highlight reels: [selection, context review and saving](docs/highlight-reels.md)
 - Original research and starter pack (reference only): [docs/reference/](docs/reference/)
 
 ## What works locally (Level A) and what is not connected
@@ -32,22 +35,26 @@ that you can correct, trim, reorder, reframe and export — running entirely on 
 | Object storage | Local filesystem behind signed URLs. **No S3 driver** (any other `STORAGE_DRIVER` is refused) |
 | Backups, alarms, metrics, deployment preflight | Local, real (online backup verified by a restore; `pnpm ops:alarms`; `pnpm preflight --production`) |
 | Developer API: workspace API keys (read/write), quotas, request logs | Local, real (M9) |
+| Outbound webhooks: signed project/export events, retries, admin controls | Implemented, local automated tests. Needs `TOKEN_ENCRYPTION_KEY` and integrations worker; real HTTPS receiver/browser acceptance pending |
 | Email (verification, invites), SSO, other social networks | **Not implemented** |
 
 ## Layout
 
 ```
-apps/
-  web/           Next.js UI (sign-in, projects, upload, project page, clip editor); proxies /api to the API
+frontend/        Next.js UI; proxies /api to the backend
+backend/
   api/           Fastify HTTP API: auth, workspaces, uploads, projects, clips/edits, exports, signed media URLs
 packages/
   contracts/     canonical JSON Schemas, generated TS types, shared test fixtures
   timeline/      composition model, source<->output time mapping, typed edit operations, history replay
   db/            migration runner, Postgres client, embedded dev Postgres
-workers/media/   Python worker: Postgres job queue, probe/proxy, ASR, clip curation, preview/export rendering, sweeper
+  media/         Python media worker: probe, ASR, preview/export rendering
 infra/migrations versioned SQL (applied by `pnpm db:migrate` and on API start)
 scripts/         setup helpers, speech fixture generator, end-to-end scripts per milestone
+hosting/         separate frontend/backend deployment templates
 ```
+
+For separate servers, run `pnpm package:hosting` and use the two independent output folders. See [separate hosting instructions](docs/SEPARATE_HOSTING.md).
 
 ## Prerequisites
 
@@ -83,7 +90,7 @@ pnpm setup:py
 Copy-Item .env.example .env
 ```
 
-`pnpm setup:py` creates `workers/media/.venv` and installs the worker. Download the speech model once (`small` is the
+`pnpm setup:py` creates `backend/media/.venv` and installs the worker. Download the speech model once (`small` is the
 default in `.env`, ~485 MB; `tiny` is ~75 MB and is what the automated tests use):
 
 ```powershell
@@ -116,7 +123,7 @@ pnpm dev:worker
 pnpm dev:web
 ```
 
-Only if billing or publishing is configured (below):
+If billing, publishing, or outbound webhooks are configured (below and [webhook setup](docs/outbound-webhooks.md)):
 
 ```powershell
 pnpm dev:integrations
@@ -179,7 +186,7 @@ All settings have working local defaults in [.env.example](.env.example). The on
 | `ASR_MODEL` | `small` | `tiny`, `base`, `small`, `medium` (download it first with `pnpm models:download <name>`) |
 | `ASR_DEVICE` / `ASR_COMPUTE_TYPE` | `cpu` / `int8` | faster-whisper device settings |
 | `ANALYZE_CONCURRENCY_PER_ORG` | `2` | Analyses running at once per workspace |
-| `CURATION_MODE` | `baseline` | `model` uses Claude for clip selection (needs `ANTHROPIC_API_KEY` and `pip install -e "workers/media[model-curation]"`); falls back to baseline. Not verified live |
+| `CURATION_MODE` | `baseline` | `model` uses Claude for clip selection (needs `ANTHROPIC_API_KEY` and `pip install -e "backend/media[model-curation]"`); falls back to baseline. Not verified live |
 | `SOURCE_RETENTION_DAYS` | `30` | Source videos are deleted automatically after this many days; clips, transcripts and finished exports stay |
 | `SWEEP_INTERVAL_SECONDS` | `600` | How often the worker runs the retention/cleanup sweep (`0` disables; run `pnpm sweep` by hand instead) |
 | `MAX_SOURCE_BYTES` / `MAX_SOURCE_DURATION_US` | 5 GiB / 2 h | Upload limits |

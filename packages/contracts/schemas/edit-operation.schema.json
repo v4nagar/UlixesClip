@@ -9,12 +9,30 @@
     "operation_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$" },
     "base_revision": { "type": "integer", "minimum": 1 },
     "type": {
-      "enum": ["caption.replace_text", "caption.set_style", "caption.set_enabled", "timeline.trim", "timeline.remove_span", "timeline.reorder", "crop.set_keyframe", "audio.set_gain", "revision.restore", "revision.undo", "revision.redo"]
+      "enum": ["caption.replace_text", "caption.set_style", "caption.set_enabled", "timeline.trim", "timeline.remove_span", "timeline.reorder", "timeline.set_spans", "crop.set_keyframe", "layout.set", "audio.set_gain", "revision.restore", "revision.undo", "revision.redo"]
     },
     "payload": { "type": "object" }
   },
   "additionalProperties": false,
   "oneOf": [
+    {
+      "properties": {
+        "type": { "const": "timeline.set_spans" },
+        "payload": {
+          "type": "object", "additionalProperties": false, "required": ["spans"],
+          "properties": { "spans": { "$ref": "composition.schema.json#/properties/spans" } }
+        }
+      }
+    },
+    {
+      "properties": {
+        "type": { "const": "layout.set" },
+        "payload": {
+          "type": "object", "additionalProperties": false, "required": ["layout"],
+          "properties": { "layout": { "oneOf": [{ "$ref": "composition.schema.json#/$defs/layout" }, { "type": "null" }] } }
+        }
+      }
+    },
     {
       "properties": {
         "type": { "const": "caption.replace_text" },

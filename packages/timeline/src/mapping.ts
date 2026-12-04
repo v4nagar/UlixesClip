@@ -1,6 +1,6 @@
 /**
  * Source <-> output clock mapping for retained half-open spans [a, b).
- * Times are integer microseconds. Mirrors workers/media/ulixes_media/timeline.py;
+ * Times are integer microseconds. Mirrors backend/media/ulixes_media/timeline.py;
  * both are tested against packages/contracts/fixtures/timing-vectors.json.
  */
 export interface SpanInterval {

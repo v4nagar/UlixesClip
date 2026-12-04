@@ -3,7 +3,7 @@ import { validateCompositionSchema, schemaIssues } from "@ulixes/contracts";
 
 /**
  * Cross-field composition rules JSON Schema cannot express. Mirrors
- * workers/media/ulixes_media/timeline.py::validate_composition; both are tested
+ * backend/media/ulixes_media/timeline.py::validate_composition; both are tested
  * against packages/contracts/fixtures/compositions/cases.json.
  */
 export interface CompositionIssue {
@@ -22,6 +22,12 @@ const EPS = 1e-9;
 export function semanticIssues(c: Composition, ctx: ValidationContext): CompositionIssue[] {
   const issues: CompositionIssue[] = [];
   const add = (code: string, path: string, message: string) => issues.push({ code, path, message });
+
+  if ((c.schema_version === 2) !== !!c.layout) add("layout.version", "/schema_version", "version 2 requires a layout; version 1 cannot contain one");
+  c.layout?.panels.forEach((p, i) => {
+    if (p.x + p.width > 1 + EPS || p.y + p.height > 1 + EPS)
+      add("layout.out_of_bounds", `/layout/panels/${i}`, "panel rectangle exceeds the source frame");
+  });
 
   const spanById = new Map<string, Composition["spans"][number]>();
   let total = 0;

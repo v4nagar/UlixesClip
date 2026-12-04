@@ -35,7 +35,7 @@ services:
   integrations:
     build: { context: ../.., dockerfile: infra/docker/node.Dockerfile, target: api }
     <<: *env
-    command: ["node", "apps/api/dist/integrations/worker.js"]
+    command: ["node", "backend/api/dist/integrations/worker.js"]
     depends_on: [api]
     restart: unless-stopped
   worker:

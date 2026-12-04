@@ -1,6 +1,6 @@
 # Supported features
 
-Status of every user-facing capability as of M8 (2026-12-03). Statuses:
+Status of user-facing capabilities, updated 2026-12-04 for M9 outbound webhooks, split-screen layouts and highlight reels. Statuses:
 
 - **working**: built, and verified by automated tests and a live run on this machine (evidence in [BUILD_STATUS.md](BUILD_STATUS.md)).
 - **experimental**: built and tested, but only on synthetic input or against local fakes of a provider; do not promise it to customers yet.
@@ -44,6 +44,8 @@ Limits are the configured defaults (see `.env.example`) or measured values from 
 | Feature | Status | Limits and notes |
 |---|---|---|
 | Editor: caption corrections, cut, trim, reorder, crop keyframe, gain, Brand Kit | working | Numeric trims (no waveform or drag handles); one crop keyframe per segment |
+| Split-screen: stacked / side-by-side | experimental | Two fixed source rectangles from one uploaded video; editable, undoable, previewed and exported. Synthetic render tests; browser and real-speaker acceptance pending. No automatic speaker tracking or separate camera files |
+| Highlight reel builder | experimental | Manual ordered moments from one source, context playback, add/remove/reorder, undo/redo and existing exports. Local tests; browser and human context/chronology review pending |
 | Undo / redo / restore with revision history; concurrent-edit protection | working | History is per clip, shared by all editors (EDIT-01, EDIT-02) |
 | Preview render per saved revision | working | 14 s median for a ~40 s clip here; renders for superseded revisions are discarded |
 | Automatic face framing | experimental | Verified on a still portrait composited onto synthetic shots; never on real talking-head footage; does not pick the active speaker |
@@ -67,7 +69,8 @@ Limits are the configured defaults (see `.env.example`) or measured values from 
 | Per-key quota (requests per minute) with rate-limit headers | working | 1–6000 per minute; shared across API processes |
 | Request log per key (30 days) | working | Route pattern, status, error code and duration only |
 | OpenAPI documentation with key scopes | working | `docs/openapi.json`, guide in `docs/developer-api.md` |
-| Outbound webhooks, OAuth apps for third parties, SDKs | unimplemented | Outbound webhooks are the next M9 module |
+| Outbound webhooks | experimental / disabled without encryption key | Implemented 2026-12-04: project/export terminal events, signatures, retries, admin controls and delivery history. Local automated tests; real HTTPS receiver and browser acceptance pending. See `outbound-webhooks.md` |
+| OAuth apps for third parties, SDKs | unimplemented | |
 
 ## Operations
 

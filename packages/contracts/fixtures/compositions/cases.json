@@ -2,6 +2,14 @@
   "description": "Shared validation vectors. Each case = base fixture + RFC 7386 JSON merge patch (arrays replace wholesale). Both the TypeScript and Python validators must agree. layer=schema means JSON Schema rejects it; layer=semantic means validateComposition rejects it with error_code.",
   "asset_duration_us": 60000000,
   "cases": [
+    { "name": "v2 stacked layout", "base": "two-span", "merge_patch": { "schema_version": 2, "layout": { "mode": "stacked", "panels": [{"x":0,"y":0,"width":0.5,"height":1},{"x":0.5,"y":0,"width":0.5,"height":1}] } }, "valid": true },
+    { "name": "v2 side by side layout", "base": "two-span", "merge_patch": { "schema_version": 2, "layout": { "mode": "side_by_side", "panels": [{"x":0,"y":0,"width":1,"height":1},{"x":0.7,"y":0.6,"width":0.3,"height":0.4}] } }, "valid": true },
+    { "name": "v2 missing layout", "base": "two-span", "merge_patch": { "schema_version": 2 }, "valid": false, "layer": "semantic", "error_code": "layout.version" },
+    { "name": "v1 cannot carry layout", "base": "two-span", "merge_patch": { "layout": { "mode": "stacked", "panels": [{"x":0,"y":0,"width":0.5,"height":1},{"x":0.5,"y":0,"width":0.5,"height":1}] } }, "valid": false, "layer": "semantic", "error_code": "layout.version" },
+    { "name": "panel outside frame", "base": "two-span", "merge_patch": { "schema_version": 2, "layout": { "mode": "stacked", "panels": [{"x":0.8,"y":0,"width":0.5,"height":1},{"x":0.5,"y":0,"width":0.5,"height":1}] } }, "valid": false, "layer": "semantic", "error_code": "layout.out_of_bounds" },
+    { "name": "layout needs two panels", "base": "two-span", "merge_patch": { "schema_version": 2, "layout": { "mode": "stacked", "panels": [{"x":0,"y":0,"width":0.5,"height":1}] } }, "valid": false, "layer": "schema" },
+    { "name": "layout rejects unknown mode", "base": "two-span", "merge_patch": { "schema_version": 2, "layout": { "mode": "overlay", "panels": [{"x":0,"y":0,"width":0.5,"height":1},{"x":0.5,"y":0,"width":0.5,"height":1}] } }, "valid": false, "layer": "schema" },
+    { "name": "layout rejects empty rectangle", "base": "two-span", "merge_patch": { "schema_version": 2, "layout": { "mode": "stacked", "panels": [{"x":0,"y":0,"width":0,"height":1},{"x":0.5,"y":0,"width":0.5,"height":1}] } }, "valid": false, "layer": "schema" },
     { "name": "base two-span is valid", "base": "two-span", "merge_patch": {}, "valid": true },
     { "name": "rational 29.97 fps is valid", "base": "two-span", "merge_patch": { "canvas": { "fps_num": 30000, "fps_den": 1001 } }, "valid": true },
     { "name": "repeated source span is valid", "base": "two-span", "merge_patch": {

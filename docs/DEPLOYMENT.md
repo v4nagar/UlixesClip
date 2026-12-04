@@ -1,5 +1,7 @@
 # Deployment
 
+For independent frontend/backend server packages, start with [SEPARATE_HOSTING.md](SEPARATE_HOSTING.md). Run `pnpm package:hosting` to produce two complete build folders. The instructions below retain the original whole-checkout deployment option.
+
 What has been verified, and what has not:
 
 | Path | Status |
@@ -15,7 +17,7 @@ What has been verified, and what has not:
 | Process | Start | Needs |
 |---|---|---|
 | Database | PostgreSQL 17, UTF-8 (`--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8`) | The API refuses a non-UTF-8 database |
-| API | `pnpm start:api` (runs `apps/api/dist/server.js`; migrates on start unless `MIGRATE_ON_START=false`) | `pnpm build` first |
+| API | `pnpm start:api` (runs `backend/api/dist/server.js`; migrates on start unless `MIGRATE_ON_START=false`) | `pnpm build` first |
 | Web | `pnpm start:web` | `pnpm build:web` first; **`API_INTERNAL_URL` is read at build time** (Next.js fixes rewrites when it builds) |
 | Media worker | `pnpm start:worker` | FFmpeg/FFprobe, an ASR model (`pnpm models:download small`), the same storage directory as the API |
 | Integrations worker | `pnpm start:integrations` | Only does work when Stripe or YouTube is configured |
@@ -45,7 +47,7 @@ one host).
 ## Container checklist (first real build)
 
 1. `docker compose -f infra/docker/compose.yml build`: all four images build.
-2. `up -d`, then `docker compose exec api node apps/api/dist/ops/cli.js preflight --production`: no failures.
+2. `up -d`, then `docker compose exec api node backend/api/dist/ops/cli.js preflight --production`: no failures.
 3. `docker compose exec worker python -m ulixes_media.models download small` (once; the `models` volume keeps it).
 4. Sign up through the TLS proxy, upload the synthetic fixture (`pnpm fixtures:speech` on a Windows machine, or any
    video you own), reach an export, download it.

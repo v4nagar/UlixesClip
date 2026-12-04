@@ -2,12 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ulixesclip.local/schemas/composition.schema.json",
   "title": "Composition",
-  "description": "Canonical persisted clip composition, schema_version 1. Level A: one source asset, speed 1, hard cuts, no overlays. Times are integer microseconds on the source clock. Cross-field rules (span order, crop bounds, duration sum) are enforced by validateComposition in packages/timeline and workers/media.",
+  "description": "Canonical persisted clip composition. Version 1: single view. Version 2: two-panel layout. One source asset, speed 1, hard cuts, no overlays. Times are integer microseconds on the source clock. Version/layout consistency, crop bounds and duration sum are enforced by validateComposition in packages/timeline and backend/media.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "revision", "source_asset_id", "transcript_version_id", "canvas", "spans", "captions", "crop_tracks", "overlays", "audio", "expected_output_duration_us"],
   "properties": {
-    "schema_version": { "const": 1 },
+    "schema_version": { "enum": [1, 2] },
+    "layout": { "$ref": "#/$defs/layout" },
     "revision": { "type": "integer", "minimum": 1 },
     "source_asset_id": { "$ref": "#/$defs/id" },
     "transcript_version_id": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
@@ -93,6 +94,27 @@
     "expected_output_duration_us": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
   },
   "$defs": {
+    "layout": {
+      "type": "object", "additionalProperties": false,
+      "required": ["mode", "panels"],
+      "properties": {
+        "mode": { "enum": ["stacked", "side_by_side"] },
+        "panels": {
+          "type": "array", "minItems": 2, "maxItems": 2,
+          "description": "Ordered top/bottom or left/right source rectangles, held for the whole clip. Each is fitted without distortion into its panel.",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["x", "y", "width", "height"],
+            "properties": {
+              "x": { "type": "number", "minimum": 0, "maximum": 1 },
+              "y": { "type": "number", "minimum": 0, "maximum": 1 },
+              "width": { "type": "number", "minimum": 0.01, "maximum": 1 },
+              "height": { "type": "number", "minimum": 0.01, "maximum": 1 }
+            }
+          }
+        }
+      }
+    },
     "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$" },
     "time_us": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
     "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },

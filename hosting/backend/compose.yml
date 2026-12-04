@@ -1,0 +1,51 @@
+name: ulixes-backend
+x-runtime: &runtime
+  env_file: .env
+  environment:
+    NODE_ENV: production
+    API_HOST: 0.0.0.0
+    DATABASE_URL: postgres://ulixes:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/ulixes
+    STORAGE_LOCAL_DIR: /data/objects
+    BACKUP_DIR: /data/backups
+    ASR_MODELS_DIR: /models
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ulixes
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ulixes
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD, pg_isready, -U, ulixes, -d, ulixes]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+  api:
+    <<: *runtime
+    build: .
+    image: ulixes-backend-api:local
+    depends_on: {db: {condition: service_healthy}}
+    volumes: [data:/data]
+    ports: ["${BACKEND_BIND_IP:-127.0.0.1}:4000:4000"]
+    restart: unless-stopped
+  integrations:
+    <<: *runtime
+    image: ulixes-backend-api:local
+    command: [node, backend/api/dist/integrations/worker.js]
+    healthcheck: {disable: true}
+    depends_on: {api: {condition: service_healthy}}
+    volumes: [data:/data]
+    restart: unless-stopped
+  worker:
+    <<: *runtime
+    build: {context: ., dockerfile: worker.Dockerfile}
+    depends_on: {api: {condition: service_healthy}}
+    volumes: [data:/data, models:/models]
+    restart: unless-stopped
+volumes:
+  pg: {}
+  data: {}
+  models: {}

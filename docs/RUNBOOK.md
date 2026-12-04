@@ -272,4 +272,4 @@ The worker exits abruptly (exit code 137, like a kill) at a named point when `UL
 `probe.after_publish`, `analyze.after_transcript`, `analyze.before_commit`, `preview.after_publish`,
 `export.after_publish`. For example, start one worker with `ULIXES_FAULT=export.after_publish` and export a clip. That
 worker dies right after writing the files. Start a normal worker: after about 2 minutes it retries, and the export ends
-READY with one set of files. `workers/media/tests/test_reliability.py` automates these cases.
+READY with one set of files. `backend/media/tests/test_reliability.py` automates these cases.
