@@ -1,0 +1,5 @@
+pnpm dev:db        # Terminal 1: embedded Postgres on port 54329, leave running
+pnpm db:migrate    # Terminal 2: run once, then reuse this terminal for the next command
+pnpm dev:api       # API on http://127.0.0.1:4000
+pnpm dev:worker    # Python media worker (speech recognition, rendering)
+pnpm dev:web       # Web UI on http://localhost:3000pnpm dev:integrations  # Publishing worker: uploads to YouTube (needed for scheduled and Publish now posts)

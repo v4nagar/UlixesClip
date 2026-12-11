@@ -70,4 +70,5 @@ async function main() {
   await sql.end({ timeout: 5 });
 }
 
-if (process.argv[1] && /integrations[\/]worker\.(ts|js)$/.test(process.argv[1])) await main();
+// Run only as the entry script (tests import runOnce). Windows paths use backslashes, so match either separator.
+if (process.argv[1] && /integrations[\\/]worker\.(ts|js)$/.test(process.argv[1])) await main();

@@ -118,6 +118,8 @@ export class FakeGoogle {
   failStatusChecks = false;
   /** Upload start answers 401 (forces a token refresh). */
   rejectAccessOnce = false;
+  /** Upload start answers with this error once (e.g. 403 accessNotConfigured), in Google's error format. */
+  rejectUploadOnce: { status: number; reason: string; message: string } | null = null;
   pollsUntilProcessed = 1;
 
   authorize(authUrl: string): { code: string; state: string } {
@@ -175,6 +177,11 @@ export class FakeGoogle {
           return json(res, 401, { error: { errors: [{ reason: "authError" }] } });
         }
         if (!this.authed(req)) return json(res, 401, { error: { errors: [{ reason: "authError" }] } });
+        if (this.rejectUploadOnce) {
+          const r = this.rejectUploadOnce;
+          this.rejectUploadOnce = null;
+          return json(res, r.status, { error: { code: r.status, message: r.message, errors: [{ reason: r.reason, message: r.message }] } });
+        }
         if (url.searchParams.get("uploadType") !== "resumable") return json(res, 400, { error: { errors: [{ reason: "badRequest" }] } });
         const id = randomBytes(8).toString("hex");
         this.sessions.set(id, { id, size: Number(req.headers["x-upload-content-length"]), data: [], stored: 0, videoId: null, meta: JSON.parse(raw.toString()), expired: false });

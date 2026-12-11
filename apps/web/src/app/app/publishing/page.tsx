@@ -15,6 +15,7 @@ interface Account {
 interface Publishing {
   configured: boolean;
   missing: string[];
+  worker?: { overdue_posts: number; oldest_due_at: string | null };
   can_publish: boolean;
   scopes: string[];
   accounts: Account[];
@@ -163,6 +164,15 @@ export default function PublishingPage() {
         <div className="alert warn">
           <strong>YouTube publishing is not set up in this deployment.</strong> An operator needs to add {p.missing.join(", ")} to the server environment (see README,
           &ldquo;Publishing to YouTube&rdquo;). Until then nothing can be connected or posted.
+        </div>
+      )}
+      {p.configured && (p.worker?.overdue_posts ?? 0) > 0 && (
+        <div className="alert warn" role="status">
+          <strong>
+            {p.worker!.overdue_posts === 1 ? "1 post is" : `${p.worker!.overdue_posts} posts are`} past due and waiting for the publishing worker.
+          </strong>{" "}
+          Due since {new Date(p.worker!.oldest_due_at!).toLocaleString()}. The worker that uploads to YouTube is not running; an operator needs to start it
+          (<code>pnpm dev:integrations</code>, or <code>pnpm start:integrations</code> in production). Posts go out automatically once it runs.
         </div>
       )}
       {notice && (

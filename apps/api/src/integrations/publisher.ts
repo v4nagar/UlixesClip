@@ -35,10 +35,17 @@ interface Task {
   poll_count: number;
 }
 
+const TRANSIENT = new Set(["youtube.rateLimitExceeded", "youtube.userRateLimitExceeded", "youtube.backendError", "youtube.internalError"]);
 const ACTIVE = new Set(["SCHEDULED", "UPLOADING", "PLATFORM_PROCESSING", "RETRY_WAIT"]);
 const sessionAad = (t: Task) => `publish_session:${t.organization_id}:${t.id}`;
 
 export class UnknownResult extends Error {}
+
+/** One log line per publish step: task, job attempt and what happened (never tokens or session URIs). */
+export function plog(t: { id: string } | string, job: { id: string; attempt: number } | null, event: string, extra: Record<string, unknown> = {}) {
+  const line = { at: new Date().toISOString(), task: typeof t === "string" ? t : t.id, job: job?.id, attempt: job?.attempt, event, ...extra };
+  (event.endsWith("failed") || event === "error" ? console.error : console.log)(`[publish] ${JSON.stringify(line)}`);
+}
 
 export async function runPublishJob(sql: Sql, cfg: Config, storage: ObjectStorage, google: GoogleClient, job: Job): Promise<string> {
   const [t] = await sql<Task[]>`
@@ -46,12 +53,14 @@ export async function runPublishJob(sql: Sql, cfg: Config, storage: ObjectStorag
            upload_acked::int AS upload_acked, final_chunk_sent, external_id, poll_count
     FROM publish_tasks WHERE organization_id = ${job.organization_id} AND id = ${job.resource_id}`;
   if (!t || !ACTIVE.has(t.state)) {
+    plog(job.resource_id, job, "skipped", { state: t?.state ?? "missing" });
     await finish(sql, job, "SUCCEEDED", { skipped: t?.state ?? "missing" });
     return "skipped";
   }
   const set = (fields: Record<string, unknown>) =>
     sql`UPDATE publish_tasks SET ${sql(fields as never)}, updated_at = now() WHERE organization_id = ${t.organization_id} AND id = ${t.id}`;
 
+  plog(t, job, "start", { state: t.state, resumed_upload: !!t.upload_session, acked: t.upload_acked, external_id: t.external_id });
   try {
     if (!t.external_id) {
       const [e] = await sql<{ object_key: string | null; deleted_at: Date | null; state: string }[]>`
@@ -65,6 +74,7 @@ export async function runPublishJob(sql: Sql, cfg: Config, storage: ObjectStorag
       }
       const token = await accessToken(sql, cfg, google, t.organization_id, t.account_id);
       const videoId = await upload(sql, cfg, storage, google, job, t, token, e?.object_key ?? null, set);
+      plog(t, job, "uploaded", { video_id: videoId });
       await set({ state: "PLATFORM_PROCESSING", external_id: videoId, external_url: `https://www.youtube.com/watch?v=${videoId}`, upload_session: null, last_error: null });
       t.external_id = videoId;
     }
@@ -72,6 +82,7 @@ export async function runPublishJob(sql: Sql, cfg: Config, storage: ObjectStorag
     const token = await accessToken(sql, cfg, google, t.organization_id, t.account_id);
     await heartbeat(sql, job, "platform_processing");
     const v = await google.videoStatus(token, t.external_id!);
+    plog(t, job, "processing_status", { video_id: t.external_id, upload_status: v?.uploadStatus ?? "not_found", poll: t.poll_count + 1 });
     if (v && v.uploadStatus === "processed") {
       await set({ state: "PUBLISHED", published_at: new Date(), last_error: null });
       await finish(sql, job, "SUCCEEDED", { state: "PUBLISHED", video_id: t.external_id });
@@ -91,6 +102,12 @@ export async function runPublishJob(sql: Sql, cfg: Config, storage: ObjectStorag
     await defer(sql, job, POLL_SECONDS, "platform_processing");
     return "PLATFORM_PROCESSING";
   } catch (err) {
+    plog(t, job, "error", {
+      kind: err?.constructor?.name,
+      code: err instanceof ProviderError ? err.code : undefined,
+      status: err instanceof ProviderError ? err.status : undefined,
+      message: err instanceof Error ? err.message : String(err),
+    });
     if (err instanceof NeedsReauth) {
       await set({ state: "NEEDS_REAUTH", last_error: sql.json({ code: "publish.needs_reauth", message: "Reconnect the YouTube account, then retry." }) });
       await finish(sql, job, "SUCCEEDED", { state: "NEEDS_REAUTH" });
@@ -102,16 +119,20 @@ export async function runPublishJob(sql: Sql, cfg: Config, storage: ObjectStorag
       return "UNKNOWN_EXTERNAL_RESULT";
     }
     const pe = err instanceof ProviderError ? err : null;
-    const retryable = !pe || pe.uncertain || pe.status >= 500;
+    // Only transient trouble retries (unknown errors, network/5xx, rate limits). A refusal such as quotaExceeded or
+    // accessNotConfigured fails at once with Google's reason, instead of spending attempts while the post looks stuck.
+    const retryable = !pe || pe.uncertain || pe.status === 503 || TRANSIENT.has(pe.code);
     const error = { code: pe?.code ?? "publish.error", message: pe?.message ?? "Publishing failed unexpectedly." };
     if (retryable) {
       const s = await retryOrFail(sql, job, error);
       if (s === "RETRY_WAIT") {
+        plog(t, job, "retry_scheduled", { code: error.code, attempts_left: job.max_attempts - job.attempt });
         await set({ state: "RETRY_WAIT", last_error: sql.json(error) });
         return "RETRY_WAIT";
       }
       return finalFailure(sql, t.organization_id, t.id, error);
     }
+    plog(t, job, "failed", { code: error.code, retryable: false });
     await set({ state: "FAILED", last_error: sql.json(error) });
     await finish(sql, job, "SUCCEEDED", { state: "FAILED" });
     return "FAILED";
@@ -170,6 +191,7 @@ async function upload(
   if (session) {
     // Resume or recover: never re-send blindly.
     const s = await withAuth((tok) => google.uploadStatus(tok, session!, size));
+    plog(t, job, "resume_check", { result: "done" in s ? "done" : "expired" in s ? "expired" : `stored ${(s as { stored: number }).stored}/${size}` });
     if ("done" in s && s.done) return s.videoId;
     if ("expired" in s) {
       if (t.final_chunk_sent)
@@ -189,6 +211,7 @@ async function upload(
       // Store the capability before sending bytes, so every later attempt can ask YouTube what happened.
       await set({ state: "UPLOADING", upload_session: seal(cfg.tokenKey!, session, sessionAad(t)), upload_bytes: size, upload_acked: 0, final_chunk_sent: false });
       offset = 0;
+      plog(t, job, "session_started", { bytes: size });
     } else {
       await set({ state: "UPLOADING" });
     }
@@ -215,6 +238,7 @@ async function upload(
       }
       offset = r.stored;
       await set({ upload_acked: offset });
+      plog(t, job, "chunk_acked", { acked: offset, bytes: size });
     }
   } finally {
     await fh.close();

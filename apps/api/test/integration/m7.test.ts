@@ -418,4 +418,43 @@ describe("M7 publishing state machine (fake provider)", () => {
     await drain(owner.orgId);
     expect((await task(owner, id)).state).toBe("PUBLISHED");
   });
+
+  it("posts left due with no worker are reported as overdue, and go out once the worker runs", async () => {
+    const owner = await signup("pub-overdue");
+    await connectYouTube(owner);
+    const acct = (await owner.req("GET", "/v1/publishing")).json().accounts[0].id;
+    const id = await approvedTask(owner, acct);
+    await owner.req("POST", `/v1/publish-tasks/${id}/schedule`, { when: "now" });
+    expect((await owner.req("GET", "/v1/publishing")).json().worker.overdue_posts).toBe(0); // just due: not yet overdue
+    await sql`UPDATE jobs SET run_after = now() - interval '5 minutes' WHERE organization_id = ${owner.orgId} AND type = 'publish.upload'`;
+    const w = (await owner.req("GET", "/v1/publishing")).json().worker;
+    expect(w.overdue_posts).toBe(1);
+    expect(w.oldest_due_at).toBeTruthy();
+    expect((await task(owner, id)).state).toBe("SCHEDULED");
+    await drain(owner.orgId);
+    expect((await task(owner, id)).state).toBe("PUBLISHED");
+    expect((await owner.req("GET", "/v1/publishing")).json().worker.overdue_posts).toBe(0);
+  });
+
+  it("a YouTube refusal fails the task with Google's reason, a hint and Google's own message", async () => {
+    const owner = await signup("pub-refused");
+    await connectYouTube(owner);
+    const acct = (await owner.req("GET", "/v1/publishing")).json().accounts[0].id;
+    const id = await approvedTask(owner, acct);
+    await owner.req("POST", `/v1/publish-tasks/${id}/schedule`, { when: "now" });
+    google.rejectUploadOnce = { status: 403, reason: "accessNotConfigured", message: "YouTube Data API v3 has not been used in project 123 before or it is disabled." };
+    await drain(owner.orgId);
+    const t = await task(owner, id);
+    expect(t.state).toBe("FAILED");
+    expect(t.last_error.code).toBe("youtube.accessNotConfigured");
+    expect(t.last_error.message).toContain("not enabled in the Google Cloud project");
+    expect(t.last_error.message).toContain("has not been used in project 123");
+    expect((await sql`SELECT count(*)::int AS n FROM jobs WHERE resource_id = ${id} AND state IN ('QUEUED','RETRY_WAIT','RUNNING')`)[0]!.n).toBe(0);
+    // Fixing the cause and retrying uploads it (one video, no duplicate).
+    expect((await owner.req("POST", `/v1/publish-tasks/${id}/retry`)).statusCode).toBe(200);
+    const before = google.videos.size;
+    await drain(owner.orgId);
+    expect((await task(owner, id)).state).toBe("PUBLISHED");
+    expect(google.videos.size).toBe(before + 1);
+  });
 });

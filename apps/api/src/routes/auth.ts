@@ -88,4 +88,4 @@ export async function authRoutes(app: FastifyInstance, { sql, cfg }: Deps) {
   });
 }
 
-export const ACCEPTED_MIME = ["video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/x-m4v"];
+export const ACCEPTED_MIME = ["video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/matroska", "video/x-m4v"];

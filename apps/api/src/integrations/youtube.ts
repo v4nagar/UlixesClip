@@ -33,12 +33,34 @@ async function send(url: string, init: RequestInit & { timeoutMs?: number }, wha
   }
 }
 
+/** Plain-language hints for the Google/YouTube error reasons people actually hit. */
+const HINTS: Record<string, string> = {
+  accessNotConfigured: "The YouTube Data API v3 is not enabled in the Google Cloud project. Enable it, then retry.",
+  SERVICE_DISABLED: "The YouTube Data API v3 is not enabled in the Google Cloud project. Enable it, then retry.",
+  quotaExceeded: "The Google Cloud project used up its daily YouTube API quota. It resets at midnight Pacific time; retry then.",
+  rateLimitExceeded: "YouTube is rate-limiting this project; retry in a few minutes.",
+  uploadLimitExceeded: "This channel reached YouTube's upload limit for now; retry later.",
+  youtubeSignupRequired: "This Google account has no YouTube channel. Create one, then reconnect.",
+  insufficientPermissions: "The connection lacks upload permission. Reconnect the channel and allow uploading.",
+  ACCESS_TOKEN_SCOPE_INSUFFICIENT: "The connection lacks upload permission. Reconnect the channel and allow uploading.",
+  forbidden: "YouTube refused the request for this channel (the account may be restricted or unverified).",
+  invalidTitle: "YouTube rejected the title (empty, too long, or contains < or >).",
+  invalidDescription: "YouTube rejected the description (too long, or contains < or >).",
+  mediaBodyRequired: "YouTube did not receive the video file.",
+};
+
 async function failure(res: Response, what: string): Promise<ProviderError> {
-  const data = (await res.json().catch(() => null)) as { error?: string | { errors?: Array<{ reason?: string }>; status?: string } } | null;
-  const reason = typeof data?.error === "string" ? data.error : (data?.error?.errors?.[0]?.reason ?? data?.error?.status ?? String(res.status));
+  type GErr = { message?: string; status?: string; errors?: Array<{ reason?: string; message?: string }> };
+  const data = (await res.json().catch(() => null)) as { error?: string | GErr; error_description?: string } | null;
+  const ge = typeof data?.error === "object" ? data.error : null;
+  const reason = typeof data?.error === "string" ? data.error : (ge?.errors?.[0]?.reason ?? ge?.status ?? String(res.status));
+  // Google's own wording, kept so a failure can be diagnosed without server access (no tokens are ever in it).
+  const detail = (ge?.message ?? ge?.errors?.[0]?.message ?? data?.error_description ?? "").replace(/\s+/g, " ").slice(0, 300);
+  const hint = HINTS[reason] ?? HINTS[ge?.status ?? ""];
+  const msg = (base: string) => [base, hint, detail && `Google said: "${detail}"`].filter(Boolean).join(" ");
   if (reason === "invalid_grant") return new ProviderError("youtube", 401, "youtube.invalid_grant", "The YouTube connection was revoked or expired; reconnect the account.");
-  if (res.status === 401) return new ProviderError("youtube", 401, "youtube.unauthorized", `YouTube rejected the credentials (${what}).`);
-  return new ProviderError("youtube", res.status >= 500 ? 503 : 502, `youtube.${reason}`, `YouTube rejected ${what} (${reason}).`, res.status >= 500);
+  if (res.status === 401) return new ProviderError("youtube", 401, "youtube.unauthorized", msg(`YouTube rejected the credentials (${what}).`));
+  return new ProviderError("youtube", res.status >= 500 ? 503 : 502, `youtube.${reason}`, msg(`YouTube rejected ${what} (${reason}, HTTP ${res.status}).`), res.status >= 500);
 }
 
 export class GoogleClient {

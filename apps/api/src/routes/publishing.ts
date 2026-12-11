@@ -51,7 +51,13 @@ export async function publishingRoutes(app: FastifyInstance, { sql, cfg }: Deps)
     const accounts = await sql`
       SELECT id, provider, external_account_id, display_name, scopes, status, created_at, updated_at, disconnected_at
       FROM social_accounts WHERE organization_id = ${req.membership!.orgId} ORDER BY created_at`;
+    // Due publish jobs nobody has claimed for over a minute: the integrations worker (`pnpm dev:integrations`) is not running.
+    const [q] = await sql<{ overdue: number; oldest: Date | null }[]>`
+      SELECT count(*)::int AS overdue, min(run_after) AS oldest FROM jobs
+      WHERE organization_id = ${req.membership!.orgId} AND type = 'publish.upload' AND state IN ('QUEUED','RETRY_WAIT')
+        AND run_after < now() - interval '60 seconds'`;
     return {
+      worker: { overdue_posts: q?.overdue ?? 0, oldest_due_at: q?.oldest ?? null },
       configured: configured(),
       missing: [!cfg.google.clientId && "GOOGLE_CLIENT_ID", !cfg.google.clientSecret && "GOOGLE_CLIENT_SECRET", !cfg.tokenKey && "TOKEN_ENCRYPTION_KEY"].filter(Boolean),
       provider: "youtube",
