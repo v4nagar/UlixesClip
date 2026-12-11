@@ -110,6 +110,8 @@ export default function ClipEditor() {
   const [selSpan, setSelSpan] = useState<string | null>(null);
   const [sel, setSel] = useState<{ span: string; from: number; to: number } | null>(null);
   const [guide, setGuide] = useState(true);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [loop, setLoop] = useState(false);
   const preview = useRef<HTMLVideoElement>(null);
 
   const edits = useEditQueue<Clip>(id, (c) => {
@@ -296,13 +298,14 @@ export default function ClipEditor() {
 
       <div className="editor-grid">
         <section className="card stack editor-preview">
+          <div className="preview-heading"><h2>Clip preview</h2><span className="badge">{comp.canvas.width} × {comp.canvas.height}</span></div>
           <div className="preview-frame" style={{ aspectRatio: `${comp.canvas.width} / ${comp.canvas.height}` }}>
             {clip.preview ? (
-              <video ref={preview} key={clip.preview.url} src={clip.preview.url} controls playsInline preload="metadata" className={clip.preview.stale || pending ? "stale" : ""} />
+              <video ref={preview} key={clip.preview.url} src={clip.preview.url} controls playsInline loop={loop} onLoadedMetadata={(e) => { e.currentTarget.playbackRate = playbackRate; }} preload="metadata" className={clip.preview.stale || pending ? "stale" : ""} />
             ) : (
               <div className="clip-preview-empty sub">{clip.preview_error ? `Preview failed: ${clip.preview_error}` : "Rendering preview…"}</div>
             )}
-            {guide && (
+            {guide && previewIsCurrent && (
               <div
                 className="safe-guide"
                 aria-hidden
@@ -328,11 +331,30 @@ export default function ClipEditor() {
           <label className="sub row" style={{ gap: 6 }}>
             <input type="checkbox" checked={guide} onChange={(e) => setGuide(e.target.checked)} /> Safe-area guide
           </label>
+          {guide && !previewIsCurrent && <p className="sub preview-note">The guide appears when the saved revision's preview is ready.</p>}
+          <div className="preview-tools">
+            <label>Preview speed
+              <select value={playbackRate} disabled={!clip.preview} onChange={(e) => {
+                const rate = Number(e.target.value);
+                setPlaybackRate(rate);
+                if (preview.current) preview.current.playbackRate = rate;
+              }}>
+                {[0.5, 0.75, 1, 1.25, 1.5, 2].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
+              </select>
+            </label>
+            <label className="row"><input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} /> Loop preview</label>
+          </div>
+          <p className="sub preview-note">Playback settings affect only this preview.</p>
+          <nav className="editor-shortcuts" aria-label="Clip editing tools">
+            <a className="btn" href="#clip-timeline" onClick={() => setSelSpan(selectedSpan?.id ?? comp.spans[0]?.id ?? null)}>Trim & frame</a>
+            <a className="btn" href="#clip-style">Captions & audio</a>
+            <a className="btn" href="#clip-transcript">Edit words</a>
+          </nav>
           <ExportBox clipId={clip.id} canEdit={canEdit && !clip.source_deleted} revision={clip.current_revision} pending={pending} />
         </section>
 
         <section className="card stack">
-          <h2>Transcript</h2>
+          <h2 id="clip-transcript">Transcript</h2>
           <p className="sub" style={{ margin: 0 }}>
             Click a word to select it{previewIsCurrent ? " and jump the preview there" : ""}; shift-click to select a range within a segment. Correcting a caption
             changes only the on-screen text; removing words cuts them from the video and audio.
@@ -377,7 +399,7 @@ export default function ClipEditor() {
 
       <section className="card stack">
         <div className="topline">
-          <h2>Timeline</h2>
+          <h2 id="clip-timeline">Timeline</h2>
           <span className="sub">
             {comp.spans.length} segment{comp.spans.length === 1 ? "" : "s"} · {sec(comp.expected_output_duration_us)} s
           </span>
@@ -588,28 +610,38 @@ function CropEditor(props: {
   push: (type: string, payload: Record<string, unknown>, label: string) => void;
 }) {
   const { span, comp, source } = props;
-  const size = cropSize(source, comp.canvas);
+  const baseSize = cropSize(source, comp.canvas);
   const track = comp.crop_tracks.find((t) => t.span_id === span.id);
   const kf = track?.keyframes.filter((k) => k.source_time_us <= span.source_start_us).at(-1) ?? track?.keyframes[0];
+  const [zoom, setZoom] = useState(kf ? baseSize.width / kf.width : 1);
+  const size = { width: baseSize.width / zoom, height: baseSize.height / zoom };
   const [x, setX] = useState(kf ? kf.x : (1 - size.width) / 2);
   const [y, setY] = useState(kf ? kf.y : (1 - size.height) / 2);
   const box = useRef<HTMLDivElement>(null);
   const drag = useRef<{ px: number; py: number; x: number; y: number } | null>(null);
-  const fits = size.width >= 0.999 && size.height >= 0.999;
   const clamp = (v: number, max: number) => Math.min(Math.max(0, v), Math.max(0, max));
   const commit = (nx: number, ny: number) =>
     props.push(
       "crop.set_keyframe",
-      { span_id: span.id, keyframe: { source_time_us: span.source_start_us, x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)), width: Number(size.width.toFixed(6)), height: Number(size.height.toFixed(6)) } },
+      { span_id: span.id, keyframe: { source_time_us: span.source_start_us, x: nx, y: ny, width: size.width, height: size.height } },
       `Reframe segment ${props.index + 1}`,
     );
   if (!source.proxy) return <p className="sub">Framing needs the source preview.</p>;
-  if (fits) return <p className="sub">The source already has the output aspect; no framing needed.</p>;
   return (
     <div className="stack" style={{ gap: 6 }}>
       <span className="sub">
         Framing: {track ? (track.mode === "manual" ? "manual" : "automatic") : "fit (letterbox) — drag the box to crop instead"}. Drag the box, then save.
       </span>
+      <label>Crop zoom · {zoom.toFixed(2)}×
+        <input type="range" min={1} max={Math.max(3, zoom)} step={0.05} value={zoom} disabled={props.disabled} onChange={(e) => {
+          const next = Number(e.target.value);
+          const width = baseSize.width / next;
+          const height = baseSize.height / next;
+          setX(clamp(x + (size.width - width) / 2, 1 - width));
+          setY(clamp(y + (size.height - height) / 2, 1 - height));
+          setZoom(next);
+        }} />
+      </label>
       <div className="crop-stage" ref={box} style={{ aspectRatio: `${source.width} / ${source.height}` }}>
         <video src={`${source.proxy.url}#t=${span.source_start_us / 1e6}`} muted playsInline preload="metadata" aria-label="Source frame at segment start" />
         <div
@@ -617,6 +649,7 @@ function CropEditor(props: {
           role="slider"
           tabIndex={0}
           aria-label="Crop position"
+          aria-disabled={props.disabled}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={Math.round((100 * x) / Math.max(1e-6, 1 - size.width))}
@@ -629,11 +662,12 @@ function CropEditor(props: {
           onPointerMove={(e) => {
             const d = drag.current;
             const r = box.current?.getBoundingClientRect();
-            if (!d || !r) return;
+            if (props.disabled || !d || !r) return;
             setX(clamp(d.x + (e.clientX - d.px) / r.width, 1 - size.width));
             setY(clamp(d.y + (e.clientY - d.py) / r.height, 1 - size.height));
           }}
           onPointerUp={() => (drag.current = null)}
+          onPointerCancel={() => (drag.current = null)}
           onKeyDown={(e) => {
             if (props.disabled) return;
             const step = e.shiftKey ? 0.05 : 0.01;
@@ -670,6 +704,13 @@ function StylePanel(props: { comp: Composition; disabled: boolean; push: (type: 
   const [style, setStyle] = useState(comp.captions.style);
   const [gain, setGain] = useState(comp.audio.gain_db);
   const changed = JSON.stringify(style) !== JSON.stringify(comp.captions.style);
+  // Keep a positive caption region, including the renderer's 7% outline.
+  const outline = Math.round(style.font_size_px * 0.7) / 10;
+  const maxSideMargin = Math.min(1000, Math.floor((comp.canvas.width - 2 * outline - 1) / 2));
+  const maxBottomMargin = Math.min(1000, Math.floor((comp.canvas.height - 1) / 2));
+  const validStyle = Number.isInteger(style.font_size_px) && style.font_size_px >= 12 && style.font_size_px <= 300
+    && Number.isInteger(style.safe_margin_x_px) && style.safe_margin_x_px >= 0 && style.safe_margin_x_px <= maxSideMargin
+    && Number.isInteger(style.safe_margin_y_px) && style.safe_margin_y_px >= 0 && style.safe_margin_y_px <= maxBottomMargin;
   const kits = usePresetList<BrandStyle>("/v1/brand-kits");
   const [kitId, setKitId] = useState("");
   function applyKit() {
@@ -683,7 +724,14 @@ function StylePanel(props: { comp: Composition; disabled: boolean; push: (type: 
   }
   return (
     <section className="card stack">
-      <h2>Captions and audio</h2>
+      <h2 id="clip-style">Captions and audio</h2>
+      <div className="row" aria-label="Caption presets">
+        {[{ name: "Clean", fill: "#FFFFFF", size: 56 }, { name: "Bold", fill: "#FFFFFF", size: 80 }, { name: "Highlight", fill: "#FACC15", size: 72 }].map((preset) => (
+          <button key={preset.name} className="btn" disabled={disabled} onClick={() => setStyle({ ...style, fill: preset.fill, outline: "#000000", font_size_px: preset.size })}>{preset.name}</button>
+        ))}
+      </div>
+      <div className="editor-caption-sample" style={{ color: style.fill, fontSize: style.font_size_px / 2, WebkitTextStroke: `1px ${style.outline}` }}>Your captions, your style</div>
+      <p className="sub preview-note">Style sample at half size. Apply style to update the rendered clip.</p>
       {kits && kits.length > 0 && (
         <div className="row" style={{ gap: 8 }}>
           <select aria-label="Brand kit" value={kitId} disabled={disabled} onChange={(e) => setKitId(e.target.value)} style={{ flex: 1 }}>
@@ -712,7 +760,7 @@ function StylePanel(props: { comp: Composition; disabled: boolean; push: (type: 
         className="style-grid"
         onSubmit={(e) => {
           e.preventDefault();
-          push("caption.set_style", { style }, "Caption style");
+          if (!disabled && validStyle) push("caption.set_style", { style }, "Caption style");
         }}
       >
         <label>
@@ -728,13 +776,18 @@ function StylePanel(props: { comp: Composition; disabled: boolean; push: (type: 
           <input type="color" value={style.outline} disabled={disabled} onChange={(e) => setStyle({ ...style, outline: e.target.value.toUpperCase() })} />
         </label>
         <label>
-          <span className="sub">Bottom margin (px)</span>
-          <input type="number" min={0} max={1000} value={style.safe_margin_y_px} disabled={disabled} onChange={(e) => setStyle({ ...style, safe_margin_y_px: Math.round(Number(e.target.value)) })} />
+          <span className="sub">Side margin (px)</span>
+          <input type="number" min={0} max={maxSideMargin} value={style.safe_margin_x_px} disabled={disabled} onChange={(e) => setStyle({ ...style, safe_margin_x_px: Math.round(Number(e.target.value)) })} />
         </label>
-        <button className="btn primary" disabled={disabled || !changed || style.font_size_px < 12 || style.font_size_px > 300}>
+        <label>
+          <span className="sub">Bottom margin (px)</span>
+          <input type="number" min={0} max={maxBottomMargin} value={style.safe_margin_y_px} disabled={disabled} onChange={(e) => setStyle({ ...style, safe_margin_y_px: Math.round(Number(e.target.value)) })} />
+        </label>
+        <button className="btn primary" disabled={disabled || !changed || !validStyle}>
           Apply style
         </button>
       </form>
+      {!validStyle && <p className="sub" role="alert">Use a size from 12–300 px, a side margin from 0–{maxSideMargin} px and a bottom margin from 0–{maxBottomMargin} px.</p>}
       <form
         className="row"
         style={{ gap: 8 }}

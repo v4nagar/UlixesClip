@@ -1,0 +1,326 @@
+[
+  {
+    "source": "portrait",
+    "canvas": "portrait",
+    "zoom": 2,
+    "mean_pixel_difference_0_255": 0.7071405606995885,
+    "checks": {
+      "preview": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 540,
+        "height": 960,
+        "size_bytes": 45612,
+        "caption_bbox": [
+          168,
+          843,
+          371,
+          865
+        ]
+      },
+      "final": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 1080,
+        "height": 1920,
+        "size_bytes": 213431,
+        "caption_bbox": [
+          337,
+          1686,
+          744,
+          1731
+        ]
+      }
+    }
+  },
+  {
+    "source": "portrait",
+    "canvas": "square",
+    "zoom": 2,
+    "mean_pixel_difference_0_255": 0.7553909465020576,
+    "checks": {
+      "preview": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 540,
+        "height": 540,
+        "size_bytes": 16249,
+        "caption_bbox": [
+          168,
+          424,
+          371,
+          445
+        ]
+      },
+      "final": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 1080,
+        "height": 1080,
+        "size_bytes": 64150,
+        "caption_bbox": [
+          337,
+          846,
+          744,
+          891
+        ]
+      }
+    }
+  },
+  {
+    "source": "portrait",
+    "canvas": "landscape",
+    "zoom": 2,
+    "mean_pixel_difference_0_255": 0.5569463734567901,
+    "checks": {
+      "preview": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 960,
+        "height": 540,
+        "size_bytes": 16796,
+        "caption_bbox": [
+          378,
+          423,
+          581,
+          446
+        ]
+      },
+      "final": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 1920,
+        "height": 1080,
+        "size_bytes": 72020,
+        "caption_bbox": [
+          757,
+          846,
+          1164,
+          891
+        ]
+      }
+    }
+  },
+  {
+    "source": "square",
+    "canvas": "portrait",
+    "zoom": 2,
+    "mean_pixel_difference_0_255": 0.4483256172839506,
+    "checks": {
+      "preview": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 540,
+        "height": 960,
+        "size_bytes": 24543,
+        "caption_bbox": [
+          168,
+          843,
+          371,
+          865
+        ]
+      },
+      "final": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 1080,
+        "height": 1920,
+        "size_bytes": 101390,
+        "caption_bbox": [
+          337,
+          1686,
+          744,
+          1731
+        ]
+      }
+    }
+  },
+  {
+    "source": "square",
+    "canvas": "square",
+    "zoom": 2,
+    "mean_pixel_difference_0_255": 0.9413203017832648,
+    "checks": {
+      "preview": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 540,
+        "height": 540,
+        "size_bytes": 34593,
+        "caption_bbox": [
+          168,
+          424,
+          371,
+          445
+        ]
+      },
+      "final": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 1080,
+        "height": 1080,
+        "size_bytes": 159945,
+        "caption_bbox": [
+          337,
+          846,
+          744,
+          891
+        ]
+      }
+    }
+  },
+  {
+    "source": "square",
+    "canvas": "landscape",
+    "zoom": 2,
+    "mean_pixel_difference_0_255": 0.5425019290123457,
+    "checks": {
+      "preview": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 960,
+        "height": 540,
+        "size_bytes": 23417,
+        "caption_bbox": [
+          378,
+          423,
+          581,
+          446
+        ]
+      },
+      "final": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 1920,
+        "height": 1080,
+        "size_bytes": 105278,
+        "caption_bbox": [
+          757,
+          846,
+          1164,
+          891
+        ]
+      }
+    }
+  },
+  {
+    "source": "landscape",
+    "canvas": "portrait",
+    "zoom": 2,
+    "mean_pixel_difference_0_255": 0.4127507716049383,
+    "checks": {
+      "preview": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 540,
+        "height": 960,
+        "size_bytes": 16499,
+        "caption_bbox": [
+          168,
+          843,
+          371,
+          865
+        ]
+      },
+      "final": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 1080,
+        "height": 1920,
+        "size_bytes": 71292,
+        "caption_bbox": [
+          337,
+          1686,
+          744,
+          1731
+        ]
+      }
+    }
+  },
+  {
+    "source": "landscape",
+    "canvas": "square",
+    "zoom": 2,
+    "mean_pixel_difference_0_255": 0.619702789208962,
+    "checks": {
+      "preview": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 540,
+        "height": 540,
+        "size_bytes": 18127,
+        "caption_bbox": [
+          168,
+          424,
+          371,
+          445
+        ]
+      },
+      "final": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 1080,
+        "height": 1080,
+        "size_bytes": 71863,
+        "caption_bbox": [
+          337,
+          846,
+          744,
+          891
+        ]
+      }
+    }
+  },
+  {
+    "source": "landscape",
+    "canvas": "landscape",
+    "zoom": 2,
+    "mean_pixel_difference_0_255": 0.7157516718106995,
+    "checks": {
+      "preview": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 960,
+        "height": 540,
+        "size_bytes": 46949,
+        "caption_bbox": [
+          378,
+          423,
+          581,
+          446
+        ]
+      },
+      "final": {
+        "frames": 30,
+        "duration_us": 1000000,
+        "audio_duration_us": 1000000,
+        "width": 1920,
+        "height": 1080,
+        "size_bytes": 221376,
+        "caption_bbox": [
+          757,
+          846,
+          1164,
+          891
+        ]
+      }
+    }
+  }
+]

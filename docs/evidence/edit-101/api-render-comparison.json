@@ -1,0 +1,77 @@
+[
+  {
+    "clip_id": "d45e6599-b628-42ff-836b-04a8410bdfe0",
+    "aspect": "9:16",
+    "export_revision": 3,
+    "preview_revision": 7,
+    "checks": {
+      "preview": {
+        "frames": 528,
+        "duration_us": 17600000,
+        "audio_duration_us": 17600000,
+        "width": 540,
+        "height": 960,
+        "size_bytes": 436761
+      },
+      "final": {
+        "frames": 528,
+        "duration_us": 17600000,
+        "audio_duration_us": 17600000,
+        "width": 1080,
+        "height": 1920,
+        "size_bytes": 1477314
+      },
+      "mean_pixel_difference_0_255": 0.6045248199588478
+    }
+  },
+  {
+    "clip_id": "7dc1d4fd-c1b7-4cd6-b130-f036c52d7f18",
+    "aspect": "1:1",
+    "export_revision": 3,
+    "preview_revision": 7,
+    "checks": {
+      "preview": {
+        "frames": 528,
+        "duration_us": 17600000,
+        "audio_duration_us": 17600000,
+        "width": 540,
+        "height": 540,
+        "size_bytes": 628454
+      },
+      "final": {
+        "frames": 528,
+        "duration_us": 17600000,
+        "audio_duration_us": 17600000,
+        "width": 1080,
+        "height": 1080,
+        "size_bytes": 2560825
+      },
+      "mean_pixel_difference_0_255": 1.116207133058985
+    }
+  },
+  {
+    "clip_id": "795dc88a-a40a-42ea-98d5-1f7c3b6a638d",
+    "aspect": "16:9",
+    "export_revision": 3,
+    "preview_revision": 7,
+    "checks": {
+      "preview": {
+        "frames": 528,
+        "duration_us": 17600000,
+        "audio_duration_us": 17600000,
+        "width": 960,
+        "height": 540,
+        "size_bytes": 1562725
+      },
+      "final": {
+        "frames": 528,
+        "duration_us": 17600000,
+        "audio_duration_us": 17600000,
+        "width": 1920,
+        "height": 1080,
+        "size_bytes": 9731374
+      },
+      "mean_pixel_difference_0_255": 1.4561355452674898
+    }
+  }
+]
