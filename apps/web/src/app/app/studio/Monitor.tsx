@@ -1,6 +1,37 @@
 import { useEffect, useMemo, useRef } from "react";
 import { layout, projectLength, ratios, spanGain, type Draft, type Shot } from "./sequence";
 import { compositor, type ClipFrame } from "./transitions";
+import { EQ_SLOTS, musicGain, setEq, type EqPreset } from "./audio";
+import { drawProgress } from "./graphics";
+
+let speakers: AudioContext | undefined;
+// Route a clip through EQ and a gain stage, so previews hear EQ and volume above 100%.
+function route(el: HTMLVideoElement) {
+  try {
+    speakers ??= new AudioContext();
+    const source = speakers.createMediaElementSource(el);
+    const filters = Array.from({ length: EQ_SLOTS }, () => speakers!.createBiquadFilter());
+    const gain = speakers.createGain();
+    setEq(filters, "flat");
+    ([source, ...filters, gain] as AudioNode[]).reduce((a, b) => (a.connect(b), b));
+    gain.connect(speakers.destination);
+    let eq: EqPreset | undefined = "flat";
+    return {
+      set(level: number, preset: EqPreset | undefined, run: boolean) {
+        gain.gain.value = level;
+        if ((preset ?? "flat") !== eq) setEq(filters, (eq = preset ?? "flat"));
+        if (run && speakers!.state === "suspended") void speakers!.resume();
+      },
+      close() {
+        source.disconnect();
+        gain.disconnect();
+        for (const f of filters) f.disconnect();
+      },
+    };
+  } catch {
+    return null;
+  }
+}
 
 type Props = {
   draft: Draft;
@@ -15,13 +46,16 @@ function prepare(shot: Shot, refresh: () => void, fail: (s: string) => void) {
   const url = URL.createObjectURL(shot.file);
   const el = shot.image ? new Image() : document.createElement("video");
   let disposed = false;
+  const sound = el instanceof HTMLVideoElement ? route(el) : null;
   const media = {
     el,
+    sound,
     overlay: undefined as ImageBitmap | undefined,
     overlayFile: shot.overlay?.file,
     file: shot.file,
     close() {
       disposed = true;
+      sound?.close();
       media.overlay?.close();
       el.onerror = null;
       el.onload = null;
@@ -101,7 +135,7 @@ export function Monitor({ draft, time, playing, tick, fail, playbackId }: Props)
       blocked = true;
     const song = audio.current;
     function sync(el: HTMLMediaElement, at: number, gain: number, speed: number, run: boolean) {
-      el.volume = gain;
+      el.volume = Math.min(1, gain);
       el.playbackRate = speed;
       if (!el.seeking && Math.abs(el.currentTime - at) > (run ? 0.12 : 0.001)) el.currentTime = at;
       if (run && el.paused && !el.ended)
@@ -138,13 +172,9 @@ export function Monitor({ draft, time, playing, tick, fail, playbackId }: Props)
             if (active) waiting = true;
             continue;
           }
-          sync(
-            el,
-            Math.min(c.end - 0.0001, c.start + local * c.speed),
-            active ? spanGain(span, local) : 0,
-            c.speed,
-            playing && active,
-          );
+          const gain = active ? spanGain(span, local) : 0;
+          if (m.sound) m.sound.set(gain, c.eq, playing && active);
+          sync(el, Math.min(c.end - 0.0001, c.start + local * c.speed), m.sound ? 1 : gain, c.speed, playing && active);
           if (el.seeking && active && !playing) waiting = true;
         } else if (!el.complete || !el.naturalWidth) {
           if (active) waiting = true;
@@ -157,11 +187,15 @@ export function Monitor({ draft, time, playing, tick, fail, playbackId }: Props)
           m.close();
           cache.current.delete(id);
         }
-      if (song && !(song.duration <= t)) sync(song, t, draft.level, 1, playing && !waiting);
+      if (song && !(song.duration <= t)) sync(song, t, musicGain(draft, t), 1, playing && !waiting);
       else song?.pause();
       if (waiting && playing)
         for (const { el } of cache.current.values()) if (el instanceof HTMLVideoElement) el.pause();
-      if (!waiting) composite(frames, t);
+      if (!waiting) {
+        composite(frames, t);
+        const c = canvas.current!;
+        drawProgress(c.getContext("2d")!, c.width, c.height, draft, t, len);
+      }
       blocked = waiting;
     }
     function step(now: number) {

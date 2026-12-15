@@ -32,7 +32,10 @@ import { toggleKey, editTime } from "./keyframes";
 import { Monitor } from "./Monitor";
 import { TransitionTrack, TransitionEditor } from "./TransitionTrack";
 import { Library } from "./Library";
-import { Layer, Movement, Picture, Sound, TextStyle } from "./Tools";
+import { Effects, Layer, Movement, Picture, Sound, TextStyle } from "./Tools";
+import { Wave } from "./Wave";
+import { applyStyle, editPoints, grabFrame, nextPoint, pickStyle, snapLayer, toggleMarker, type Style } from "./timeline";
+import { graphicLayer, newShape, newText, stickers, type Graphic } from "./graphics";
 import "./studio.css";
 
 export default function Studio() {
@@ -75,6 +78,9 @@ function Editor({ storageKey }: { storageKey: string }) {
     music = useRef<HTMLInputElement>(null);
   const layerFiles = useRef<HTMLInputElement>(null);
   const [selected, setSelected] = useState("");
+  const [snapping, setSnapping] = useState(true);
+  const copied = useRef<Style | null>(null);
+  const [hasStyle, setHasStyle] = useState(false);
   const [libraryLayer, setLibraryLayer] = useState(false);
   const { clips, layers = [] } = draft;
   const spans = layout(clips);
@@ -120,6 +126,9 @@ function Editor({ storageKey }: { storageKey: string }) {
     ? time - layer.at >= 0.1 && layer.at + duration(layer) - time >= 0.1
     : !tail && c && local * c.speed >= 0.1 && (duration(c) - local) * c.speed >= 0.1;
   const actions: LayerActions = {
+    drag(initial, mode, delta, tolerance) {
+      return snapLayer(initial, mode, delta, snapping ? editPoints(draft, initial.id) : [], tolerance);
+    },
     preview(start, end) {
       setPlaybackId((n) => n + 1);
       previewEnd.current = Math.min(len, end);
@@ -181,6 +190,75 @@ function Editor({ storageKey }: { storageKey: string }) {
     }
     const parts = c && split(c, local);
     if (parts) replace(1, ...parts);
+  }
+  function jump(dir: 1 | -1) {
+    const to = nextPoint(editPoints(draft), time, dir);
+    if (to !== undefined) seek(to);
+  }
+  function mark() {
+    change({ ...draft, markers: toggleMarker(draft.markers, time) });
+  }
+  function copyStyle() {
+    if (!c || tail) return;
+    copied.current = pickStyle(c);
+    setHasStyle(true);
+  }
+  function pasteStyle(all = false) {
+    const style = all && c ? pickStyle(c, ["color"]) : copied.current;
+    if (!style) return;
+    const copy = clips.map((s, j) => (all || j === i ? applyStyle(s, style) : s));
+    change({ ...draft, clips: copy });
+  }
+  async function freeze() {
+    if (!c || tail || c.image) return;
+    play(false);
+    setBusy(true);
+    try {
+      const still = await inspect(await grabFrame(c.file, c.start + local * c.speed));
+      const style = pickStyle(c, ["color"]);
+      const frame: Shot = {
+        ...still,
+        ...style,
+        fit: c.fit,
+        x: c.x,
+        y: c.y,
+        zoom: c.zoom,
+        rotation: c.rotation,
+        mirror: c.mirror,
+        end: 2,
+      };
+      const parts = split(c, local);
+      if (parts) replace(1, parts[0], frame, parts[1]);
+      else {
+        const copy = [...clips];
+        const at = local < duration(c) / 2 ? i : i + 1;
+        copy.splice(at, 0, frame);
+        change({ ...draft, clips: copy }, layout(copy)[at].left);
+      }
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function detachAudio() {
+    if (!c || tail || c.image) return;
+    const span = spans[i];
+    const sound: MediaLayer = { ...makeLayer(c, span.at), opacity: 0, scale: 0.08, x: 0.95, y: 0.95, muted: false };
+    const copy = [...clips];
+    copy[i] = { ...c, muted: true };
+    setSelected(sound.id);
+    change({ ...draft, clips: copy, layers: [...layers, sound] });
+  }
+  async function addGraphic(g: Graphic) {
+    play(false);
+    try {
+      const l = await graphicLayer(g, Math.min(time, Math.max(0, len - 0.5)), len ? Math.min(4, Math.max(1, len - time)) : 4);
+      setSelected(l.id);
+      change({ ...draft, layers: [...layers, l] }, l.at);
+    } catch (e) {
+      fail(String(e));
+    }
   }
   const lastEdit = useRef({ field: "", at: 0 });
   const current = useRef(draft);
@@ -404,8 +482,16 @@ function Editor({ storageKey }: { storageKey: string }) {
         actions.update(toggleKey(layer, at), at);
       } else if ((layer || c) && e.key === "Delete") removeSelected();
       else if (canSplit && e.key.toLowerCase() === "s" && !cmd) splitHere();
-      else if (len && e.key === "ArrowLeft") seek(time - 1 / 30);
-      else if (len && e.key === "ArrowRight") seek(time + 1 / 30);
+      else if (len && e.key === "ArrowLeft") seek(time - (e.shiftKey ? 1 : 1 / 30));
+      else if (len && e.key === "ArrowRight") seek(time + (e.shiftKey ? 1 : 1 / 30));
+      else if (len && e.key === "ArrowUp") jump(-1);
+      else if (len && e.key === "ArrowDown") jump(1);
+      else if (len && e.key === "Home") seek(0);
+      else if (len && e.key === "End") seek(len);
+      else if (len && e.key.toLowerCase() === "m" && !cmd) mark();
+      else if (c && !tail && !layer && e.key.toLowerCase() === "f" && !cmd) void freeze();
+      else if (cmd && e.altKey && e.key.toLowerCase() === "c") copyStyle();
+      else if (cmd && e.altKey && e.key.toLowerCase() === "v") pasteStyle();
       else return;
       e.preventDefault();
     }
@@ -569,8 +655,72 @@ function Editor({ storageKey }: { storageKey: string }) {
                     onChange={(e) => change({ ...draft, level: +e.target.value }, time, "music")}
                   />
                 </label>
+                <label>
+                  Duck under dialogue · {Math.round((draft.duck ?? 0) * 100)}%
+                  <input
+                    type="range"
+                    min="0"
+                    max="0.9"
+                    step=".05"
+                    value={draft.duck ?? 0}
+                    onChange={(e) => change({ ...draft, duck: +e.target.value }, time, "duck")}
+                  />
+                </label>
                 <button onClick={() => change({ ...draft, music: undefined })}>Remove music</button>
               </>
+            )}
+            <h3>Text &amp; graphics</h3>
+            <button onClick={() => addGraphic(newText())}>＋ Text layer</button>
+            <div className="stickers" role="group" aria-label="Stickers">
+              {stickers.map((e) => (
+                <button key={e} title={"Add " + e} onClick={() => addGraphic({ ...newText(e), outline: 0, shadow: false })}>
+                  {e}
+                </button>
+              ))}
+            </div>
+            <div className="stickers shapes" role="group" aria-label="Shapes">
+              {(
+                [
+                  ["rect", "▬"],
+                  ["round", "▢"],
+                  ["circle", "●"],
+                  ["arrow", "➜"],
+                  ["bar", "▭"],
+                ] as const
+              ).map(([shape, icon]) => (
+                <button key={shape} title={"Add " + shape} onClick={() => addGraphic(newShape(shape))}>
+                  {icon}
+                </button>
+              ))}
+            </div>
+            <label className="layer-option">
+              <input
+                type="checkbox"
+                checked={!!draft.progress}
+                onChange={(e) =>
+                  change({
+                    ...draft,
+                    progress: e.target.checked ? { color: "#ff4f8b", height: 0.008, top: false } : undefined,
+                  })
+                }
+              />{" "}
+              Progress bar
+            </label>
+            {draft.progress && (
+              <div className="pair">
+                <input
+                  type="color"
+                  aria-label="Progress bar color"
+                  value={draft.progress.color}
+                  onChange={(e) => change({ ...draft, progress: { ...draft.progress!, color: e.target.value } }, time, "bar")}
+                />
+                <button
+                  aria-pressed={draft.progress.top}
+                  onClick={() => change({ ...draft, progress: { ...draft.progress!, top: !draft.progress!.top } })}
+                >
+                  {draft.progress.top ? "Top" : "Bottom"}
+                </button>
+              </div>
             )}
             <h3>Workspace</h3>
             <label className="layer-option">
@@ -659,7 +809,7 @@ function Editor({ storageKey }: { storageKey: string }) {
                   <>
                     <small>{c.file.name}</small>
                     <div className="tool-picker" role="group" aria-label="Clip tools">
-                      {["Trim", "Picture", "Motion", "Text", "Overlay", "Audio"].map((name) => (
+                      {["Trim", "Picture", "Effects", "Motion", "Text", "Overlay", "Audio"].map((name) => (
                         <button
                           key={name}
                           aria-pressed={tool === name}
@@ -765,7 +915,8 @@ function Editor({ storageKey }: { storageKey: string }) {
                         </button>
                       </>
                     )}
-                    {tool === "Audio" && <Sound c={c} update={update} />}
+                    {tool === "Audio" && <Sound c={c} update={update} detach={detachAudio} />}
+                    {tool === "Effects" && <Effects c={c} update={update} />}
                     {tool === "Overlay" && <Layer c={c} update={update} />}
                     {tool === "Text" && (
                       <>
@@ -843,6 +994,28 @@ function Editor({ storageKey }: { storageKey: string }) {
             <button disabled={!layer && (!c || tail)} onClick={removeSelected}>
               Delete
             </button>
+            <button title="F" disabled={!!layer || !c || tail || c.image} onClick={() => void freeze()}>
+              ❄ Freeze
+            </button>
+            <button title="M" disabled={!len} onClick={mark}>
+              ⚑ Marker
+            </button>
+            <button title="Ctrl Alt C" disabled={!!layer || !c || tail} onClick={copyStyle}>
+              Copy style
+            </button>
+            <button title="Ctrl Alt V" disabled={!!layer || !c || tail || !hasStyle} onClick={() => pasteStyle()}>
+              Paste style
+            </button>
+            <button
+              title="Give every clip this clip's look and color grade"
+              disabled={!!layer || !c || tail || clips.length < 2}
+              onClick={() => pasteStyle(true)}
+            >
+              Look → all
+            </button>
+            <button aria-pressed={snapping} onClick={() => setSnapping(!snapping)}>
+              🧲 Snap
+            </button>
             <button className="add-layer" onClick={() => layerFiles.current?.click()}>
               ＋ Layer
             </button>
@@ -886,6 +1059,20 @@ function Editor({ storageKey }: { storageKey: string }) {
               >
                 Drop a file or main clip here at the desired start time
               </div>
+              {len > 0 && !!draft.markers?.length && (
+                <div className="markers">
+                  {draft.markers.map((m) => (
+                    <button
+                      key={m}
+                      className="marker"
+                      style={{ left: (100 * m) / len + "%" }}
+                      title={"Marker " + clock(m) + " · double-click to remove"}
+                      onClick={() => seek(m)}
+                      onDoubleClick={() => change({ ...draft, markers: toggleMarker(draft.markers, m) })}
+                    />
+                  ))}
+                </div>
+              )}
               {layers
                 .map((l, index) => (
                   <LayerRow
@@ -938,7 +1125,9 @@ function Editor({ storageKey }: { storageKey: string }) {
                       {s.overlay && " · Image"}
                       {s.motion && " · Motion"}
                       {s.muted && " · Muted"}
+                      {s.eq && s.eq !== "flat" && " · EQ"}
                     </span>
+                    <Wave c={s} />
                   </button>
                 ))}
               </div>
@@ -948,7 +1137,7 @@ function Editor({ storageKey }: { storageKey: string }) {
           </div>
           <small>
             Drag layers to move · Drag edges to trim · Drag up or down to stack · Space to play · S to split · ← → step
-            one frame · Ctrl Z to undo
+            one frame (Shift: 1s) · ↑ ↓ jump between edits · M marker · F freeze frame · Ctrl Z to undo
           </small>
         </section>
       </fieldset>

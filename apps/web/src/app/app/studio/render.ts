@@ -1,5 +1,7 @@
 import { compositor, type ClipFrame } from "./transitions";
 import { animatedPose } from "./layerMotion";
+import { eqChain, musicGain, type EqPreset } from "./audio";
+import { drawProgress } from "./graphics";
 import {
   ALL_FORMATS,
   AudioBufferSink,
@@ -40,9 +42,11 @@ async function mix(
   speed: number,
   gain: number | ((time: number) => number),
   signal: AbortSignal,
+  eq?: EqPreset,
 ) {
   const sink = new AudioBufferSink(track);
   const bus = ctx.createGain();
+  const entry = eqChain(ctx, eq, bus);
   if (typeof gain === "number") bus.gain.value = gain;
   else {
     const steps = Math.ceil(length * 100);
@@ -57,7 +61,7 @@ async function mix(
     const node = ctx.createBufferSource();
     node.buffer = buffer;
     node.playbackRate.value = speed;
-    node.connect(bus);
+    node.connect(entry);
     node.start(Math.max(0, (timestamp - start) / speed), skip);
   }
 }
@@ -149,9 +153,11 @@ export async function render(d: Draft, resolution: Resolution, signal: AbortSign
                 item.speed,
                 "at" in item ? item.volume : (t) => spanGain(span!, times[0] + t),
                 signal,
+                "at" in item ? undefined : item.eq,
               );
           }
-          if (song) await mix(ctx, song, musicStart + first / fps, ctx.length / hz, 1, d.level, signal);
+          if (song)
+            await mix(ctx, song, musicStart + first / fps, ctx.length / hz, 1, (t) => musicGain(d, first / fps + t), signal);
           await audio.add(await ctx.startRendering());
           const g = canvas.getContext("2d")!;
           for (let frame = first; frame < last; frame++) {
@@ -178,6 +184,7 @@ export async function render(d: Draft, resolution: Resolution, signal: AbortSign
                 g.restore();
               }
             }
+            drawProgress(g, canvas.width, canvas.height, d, frame / fps, length);
             await video.add(frame / fps, 1 / fps);
             if (frame % 5 === 0) progress(Math.min(99, Math.floor((frame / fps / length) * 100)));
           }

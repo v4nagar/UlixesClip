@@ -795,3 +795,50 @@
   filter: brightness(1.2);
   z-index: 2;
 }
+
+/* Waveforms, markers, stickers and shapes */
+.studio .block {
+  position: relative;
+}
+.studio .wave {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 24px;
+  pointer-events: none;
+}
+.studio .markers {
+  position: relative;
+  height: 14px;
+}
+.studio .marker {
+  position: absolute;
+  top: 0;
+  width: 12px;
+  height: 14px;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: #facc15;
+  clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%);
+  cursor: pointer;
+}
+.studio .marker:hover {
+  background: #fde68a;
+}
+.studio .stickers {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+.studio .stickers button {
+  padding: 4px 0;
+  font-size: 18px;
+  line-height: 1.2;
+}
+.studio .stickers.shapes {
+  grid-template-columns: repeat(5, 1fr);
+}

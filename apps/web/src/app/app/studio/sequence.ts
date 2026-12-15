@@ -1,3 +1,6 @@
+import { applyGrade, gradeFilter, type Grade } from "./grade";
+import { titleReveal, type Graphic, type ProgressBar, type TitleAnimation } from "./graphics";
+import type { EqPreset } from "./audio";
 export const ratios = { "9:16": [1080, 1920], "16:9": [1920, 1080], "1:1": [1080, 1080], "4:5": [1080, 1350] };
 export const profiles = { 720: 8, 1080: 20, 1440: 32, 2160: 60 };
 export type Resolution = keyof typeof profiles;
@@ -11,8 +14,13 @@ export function exportSettings(ratio: keyof typeof ratios, resolution: Resolutio
 }
 export type TransitionKind = "fade" | "slide" | "zoom" | "blur";
 export type Transition = { to: string; kind: TransitionKind; seconds: number };
-export type Shot = {
+export type Shot = Grade & {
   transition?: Transition;
+  eq?: EqPreset;
+  outline?: number;
+  outlineColor?: string;
+  shadow?: boolean;
+  titleAnim?: TitleAnimation;
   rotation?: number;
   mirror?: boolean;
   brightness?: number;
@@ -51,6 +59,7 @@ export type Shot = {
   fade: number;
 };
 export type MediaLayer = {
+  graphic?: Graphic;
  enter?: import("./layerMotion").Motion;
  exit?: import("./layerMotion").Motion;
   rotation?: number;
@@ -80,6 +89,9 @@ export type Draft = {
   layers?: MediaLayer[];
   music?: File;
   level: number;
+  duck?: number;
+  markers?: number[];
+  progress?: ProgressBar;
 };
 export const empty: Draft = { name: "Untitled edit", ratio: "9:16", clips: [], level: 0.25 };
 export const looks: Record<string, string> = {
@@ -88,6 +100,13 @@ export const looks: Record<string, string> = {
   Warm: "sepia(.38) saturate(1.2)",
   Vivid: "saturate(1.5) contrast(1.12)",
   Faded: "contrast(.8) brightness(1.1)",
+  Noir: "grayscale(1) contrast(1.45) brightness(.95)",
+  Vintage: "sepia(.5) contrast(.9) brightness(1.05) saturate(.85)",
+  Drama: "contrast(1.35) saturate(.8) brightness(.95)",
+  Pop: "saturate(1.8) contrast(1.06)",
+  Soft: "contrast(.9) brightness(1.06) saturate(.9)",
+  Matte: "contrast(.82) brightness(1.08) saturate(.85)",
+  Golden: "sepia(.25) saturate(1.35) brightness(1.04)",
 };
 export const duration = (c: Pick<Shot, "end" | "start" | "speed">) => (c.end - c.start) / c.speed;
 export const projectLength = (d: Draft) =>
@@ -301,9 +320,11 @@ export function paint(
   if (c.brightness !== undefined) filters.push("brightness(" + c.brightness + ")");
   if (c.contrast !== undefined) filters.push("contrast(" + c.contrast + ")");
   if (c.saturation !== undefined) filters.push("saturate(" + c.saturation + ")");
+  filters.push(...gradeFilter(c, w, h));
   ctx.filter = filters.join(" ").trim() || "none";
   ctx.drawImage(src, (-sw * scale) / 2, (-sh * scale) / 2, sw * scale, sh * scale);
   ctx.restore();
+  applyGrade(ctx, w, h, c, Math.round(t * 30) + 1);
   if (c.overlay && overlay) {
     const o = c.overlay;
     const ratio = Math.min((w * o.width) / overlay.width, h / overlay.height);
@@ -319,24 +340,37 @@ export function paint(
     return;
   }
   const font = Math.round((Math.min(w, h) * c.size) / 100);
+  const shownFrom = Math.max(0, ((c.titleFrom ?? c.start) - c.start) / c.speed);
+  const reveal = titleReveal(c.titleAnim, t - shownFrom, c.title);
   ctx.font = "800 " + font + "px " + (c.font ?? "Arial, sans-serif");
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
-  ctx.lineWidth = font * 0.12;
-  ctx.strokeStyle = "#111b";
-  ctx.fillStyle = c.color;
+  ctx.lineWidth = font * 2 * (c.outline ?? 0.06);
+  ctx.strokeStyle = c.outlineColor ? c.outlineColor : "#111b";
+  ctx.globalAlpha *= reveal.alpha;
+  ctx.translate(w / 2, h * c.position + reveal.rise * font * 1.2);
+  ctx.scale(reveal.scale, reveal.scale);
+  if (c.shadow) {
+    ctx.shadowColor = "#000b";
+    ctx.shadowBlur = font * 0.18;
+    ctx.shadowOffsetY = font * 0.06;
+  }
+  let left = reveal.chars;
   const lines = c.title.split("\n");
-  lines.forEach((line, i) => {
-    const y = h * c.position + (i - (lines.length - 1) / 2) * font * 1.15;
-    if (c.titleBox && line) {
-      const width = Math.min(w * 0.98, ctx.measureText(line).width + font * 0.6);
+  lines.forEach((full, i) => {
+    const line = full.slice(0, Math.max(0, left));
+    left -= full.length + 1;
+    const y = (i - (lines.length - 1) / 2) * font * 1.15;
+    if (c.titleBox && full) {
+      const width = Math.min(w * 0.98, ctx.measureText(full).width + font * 0.6);
       ctx.fillStyle = "#000c";
-      ctx.fillRect((w - width) / 2, y - font * 0.57, width, font * 1.15);
-      ctx.fillStyle = c.color;
+      ctx.fillRect(-width / 2, y - font * 0.57, width, font * 1.15);
     }
-    ctx.strokeText(line, w / 2, y, w * 0.92);
-    ctx.fillText(line, w / 2, y, w * 0.92);
+    ctx.fillStyle = c.color;
+    if (!line) return;
+    if (ctx.lineWidth) ctx.strokeText(line, 0, y, w * 0.92);
+    ctx.fillText(line, 0, y, w * 0.92);
   });
   ctx.restore();
 }

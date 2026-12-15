@@ -1,5 +1,8 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { duration, type Shot } from "./sequence";
+import { analyse, eqPresets, normalizeGain, type EqPreset } from "./audio";
+import { fonts, titleAnimations, type TitleAnimation } from "./graphics";
+import { gradeKeys } from "./grade";
 
 type Props = { c: Shot; update: (patch: Partial<Shot>) => void };
 function range(label: string, value: number, set: (n: number) => void, max = 1, min = 0, seconds = false) {
@@ -18,17 +21,48 @@ function range(label: string, value: number, set: (n: number) => void, max = 1, 
     </label>
   );
 }
-export function Sound({ c, update }: Props) {
+export function Sound({ c, update, detach }: Props & { detach: () => void }) {
+  const [status, setStatus] = useState("");
   if (c.image) return <small>Still images have no clip audio. Add a soundtrack in Media.</small>;
+  async function normalize() {
+    setStatus("Measuring loudness…");
+    const a = await analyse(c.file);
+    if (!a) return setStatus("No audio track found in this clip.");
+    const from = Math.floor(c.start * a.rate),
+      to = Math.ceil(c.end * a.rate);
+    let peak = 0;
+    for (let n = from; n <= to && n < a.peaks.length; n++) peak = Math.max(peak, a.peaks[n]);
+    setStatus(peak ? "Peak set to −1 dB." : "This section is silent.");
+    if (peak) update({ volume: Math.round(normalizeGain(peak) * 100) / 100, muted: false });
+  }
   return (
     <>
       <button aria-pressed={!!c.muted} onClick={() => update({ muted: !c.muted })}>
         {c.muted ? "Unmute clip" : "Mute clip"}
       </button>
-      {range("Volume", c.volume, (volume) => update({ volume }))}
+      {range("Volume", c.volume, (volume) => update({ volume }), 2)}
+      <div className="pair">
+        <button onClick={normalize}>Normalize level</button>
+        <button onClick={detach} title="Move the sound to its own layer and mute this clip">
+          Detach audio
+        </button>
+      </div>
+      {status && <small role="status">{status}</small>}
+      <label>
+        Equalizer
+        <select value={c.eq ?? "flat"} onChange={(e) => update({ eq: e.target.value as EqPreset })}>
+          {Object.entries(eqPresets).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v.label}
+            </option>
+          ))}
+        </select>
+      </label>
       {range("Audio fade in", c.fadeIn ?? 0, (fadeIn) => update({ fadeIn }), Math.min(duration(c), 10), 0, true)}
       {range("Audio fade out", c.fadeOut ?? 0, (fadeOut) => update({ fadeOut }), Math.min(duration(c), 10), 0, true)}
-      <button onClick={() => update({ volume: 1, muted: false, fadeIn: 0, fadeOut: 0 })}>Reset sound</button>
+      <button onClick={() => update({ volume: 1, muted: false, fadeIn: 0, fadeOut: 0, eq: undefined })}>
+        Reset sound
+      </button>
     </>
   );
 }
@@ -107,15 +141,43 @@ export function TextStyle({ c, update }: Props) {
       <label>
         Typeface
         <select value={c.font ?? "Arial, sans-serif"} onChange={(e) => update({ font: e.target.value })}>
-          <option value="Arial, sans-serif">Sans serif</option>
-          <option value="Georgia, serif">Serif</option>
-          <option value="monospace">Monospace</option>
-          <option value="Impact, sans-serif">Impact</option>
+          {Object.entries(fonts).map(([label, value]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
         </select>
       </label>
-      <button aria-pressed={!!c.titleBox} onClick={() => update({ titleBox: !c.titleBox })}>
-        Text background
-      </button>
+      <label>
+        Entrance
+        <select
+          value={c.titleAnim ?? "none"}
+          onChange={(e) => update({ titleAnim: e.target.value as TitleAnimation })}
+        >
+          {Object.entries(titleAnimations).map(([k, v]) => (
+            <option key={k} value={k}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="pair">
+        <button aria-pressed={!!c.titleBox} onClick={() => update({ titleBox: !c.titleBox })}>
+          Text background
+        </button>
+        <button aria-pressed={!!c.shadow} onClick={() => update({ shadow: !c.shadow })}>
+          Drop shadow
+        </button>
+      </div>
+      {range("Outline", c.outline ?? 0.06, (outline) => update({ outline }), 0.25)}
+      <label>
+        Outline color
+        <input
+          type="color"
+          value={c.outlineColor ?? "#111111"}
+          onChange={(e) => update({ outlineColor: e.target.value })}
+        />
+      </label>
       <h3>On screen</h3>
       {range(
         "Show from",
@@ -166,6 +228,45 @@ export function Layer({ c, update }: Props) {
           <button onClick={() => update({ overlay: undefined })}>Remove overlay</button>
         </>
       )}
+    </>
+  );
+}
+
+const gradeLabels: Record<(typeof gradeKeys)[number], [string, number, number]> = {
+  temperature: ["Temperature", -1, 1],
+  tint: ["Tint", -1, 1],
+  shadows: ["Shadows", -1, 1],
+  highlights: ["Highlights", -1, 1],
+  vignette: ["Vignette", 0, 1],
+  grain: ["Film grain", 0, 1],
+  blur: ["Blur", 0, 1],
+  hue: ["Hue shift", -180, 180],
+};
+export function Effects({ c, update }: Props) {
+  return (
+    <>
+      <h3>Color grade</h3>
+      {gradeKeys.map((k) => {
+        const [label, min, max] = gradeLabels[k];
+        const value = c[k] ?? 0;
+        return (
+          <label key={k}>
+            {label} · {k === "hue" ? Math.round(value) + "°" : Math.round(value * 100)}
+            <input
+              type="range"
+              aria-label={label}
+              min={min}
+              max={max}
+              step={k === "hue" ? 1 : 0.01}
+              value={value}
+              onChange={(e) => update({ [k]: +e.target.value || undefined })}
+              onDoubleClick={() => update({ [k]: undefined })}
+            />
+          </label>
+        );
+      })}
+      <small>Double-click a slider to reset it.</small>
+      <button onClick={() => update(Object.fromEntries(gradeKeys.map((k) => [k, undefined])))}>Reset effects</button>
     </>
   );
 }

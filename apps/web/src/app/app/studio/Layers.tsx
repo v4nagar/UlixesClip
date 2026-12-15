@@ -15,8 +15,10 @@ import {
   type Transform,
 } from "./keyframes";
 import { clock, adjustLayer, duration, layerRect, ratios, type MediaLayer, type Draft } from "./sequence";
+import { fonts, graphicName, restyle, type Graphic } from "./graphics";
 
 export type LayerActions = {
+  drag: (initial: MediaLayer, mode: "move" | "left" | "right", delta: number, tolerance: number) => MediaLayer;
   preview: (start: number, end: number) => void;
   select: (id: string, at?: number) => void;
   update: (l: MediaLayer, t?: number, field?: string) => void;
@@ -249,7 +251,7 @@ export function LayerRow({
             const delta = ((e.clientX - d.x) * d.span) / d.w;
             if (d.mode === "move") setLift(e.clientY - d.y);
             if (!delta && l.at === d.initial.at && l.start === d.initial.start && l.end === d.initial.end) return;
-            const next = adjustLayer(d.initial, d.mode, delta);
+            const next = e.altKey ? adjustLayer(d.initial, d.mode, delta) : actions.drag(d.initial, d.mode, delta, (10 * d.span) / d.w);
             actions.update(next, d.mode === "right" ? next.at + duration(next) - 0.001 : next.at, d.key);
           }}
           onPointerUp={(e) => {
@@ -274,7 +276,7 @@ export function LayerRow({
           <i data-edge="left" title="Trim start" />
           <img draggable={false} src={l.thumb} alt="" />
           <span>
-            {index + 1} · {l.file.name} · {duration(l).toFixed(2)}s{l.muted ? " · Muted" : ""}
+            {index + 1} · {l.file.name} · {duration(l).toFixed(2)}s{l.muted && !l.image ? " · Muted" : ""}
           </span>
           <i data-edge="right" title="Trim end" />
         </button>
@@ -415,9 +417,10 @@ export function LayerInspector({
   return (
     <>
       <h2>
-        {l.image ? "Image" : "Video"} layer {index + 1}
+        {l.graphic ? (l.graphic.kind === "text" ? "Text" : "Shape") : l.image ? "Image" : "Video"} layer {index + 1}
       </h2>
-      <small>{l.file.name}</small>
+      <small>{l.graphic ? graphicName(l.graphic) : l.file.name}</small>
+      {l.graphic && <GraphicEditor l={l} actions={actions} />}
       <AnimationControls l={l} actions={actions} />
       <div className="key-tools">
         <div className="key-nav">
@@ -522,6 +525,101 @@ export function LayerInspector({
           {slider("volume", "Layer volume")}
         </>
       )}
+    </>
+  );
+}
+
+// Edits redraw the layer's PNG; one gesture per field keeps undo steps sensible.
+function GraphicEditor({ l, actions }: { l: MediaLayer; actions: LayerActions }) {
+  const g = l.graphic!;
+  const [text, setText] = useState(g.text);
+  const pending = useRef(0);
+  function set(patch: Partial<Graphic>) {
+    const id = ++pending.current;
+    restyle(l, { ...g, ...patch })
+      .then((next) => {
+        if (id === pending.current) actions.update(next, undefined, "graphic:" + Object.keys(patch)[0]);
+      })
+      .catch((e) => actions.fail(String(e)));
+  }
+  if (g.kind === "shape")
+    return (
+      <label>
+        Shape color
+        <input type="color" value={g.color} onChange={(e) => set({ color: e.target.value })} />
+      </label>
+    );
+  return (
+    <>
+      <textarea
+        aria-label="Layer text"
+        rows={2}
+        maxLength={240}
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          set({ text: e.target.value });
+        }}
+      />
+      <label>
+        Typeface
+        <select value={g.font} onChange={(e) => set({ font: e.target.value })}>
+          {Object.entries(fonts).map(([label, value]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="pair">
+        <label>
+          Text
+          <input type="color" value={g.color} onChange={(e) => set({ color: e.target.value })} />
+        </label>
+        <label>
+          Outline
+          <input type="color" value={g.outlineColor} onChange={(e) => set({ outlineColor: e.target.value })} />
+        </label>
+      </div>
+      <label>
+        Outline width · {Math.round(g.outline * 100)}
+        <input
+          type="range"
+          min="0"
+          max="0.25"
+          step=".01"
+          value={g.outline}
+          onChange={(e) => set({ outline: +e.target.value })}
+        />
+      </label>
+      <div className="pair">
+        <button aria-pressed={g.shadow} onClick={() => set({ shadow: !g.shadow })}>
+          Shadow
+        </button>
+        <button
+          aria-pressed={!!g.background}
+          onClick={() => set({ background: g.background ? undefined : "#000000b3" })}
+        >
+          Background
+        </button>
+      </div>
+      {g.background && (
+        <label>
+          Background color
+          <input
+            type="color"
+            value={g.background.slice(0, 7)}
+            onChange={(e) => set({ background: e.target.value + "b3" })}
+          />
+        </label>
+      )}
+      <div className="pair" role="group" aria-label="Alignment">
+        {(["left", "center", "right"] as const).map((a) => (
+          <button key={a} aria-pressed={g.align === a} onClick={() => set({ align: a })}>
+            {a[0].toUpperCase() + a.slice(1)}
+          </button>
+        ))}
+      </div>
     </>
   );
 }
