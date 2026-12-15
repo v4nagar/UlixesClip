@@ -236,6 +236,9 @@ export default function ClipEditor() {
         </div>
         {canEdit && !clip.source_deleted && (
           <div className="row">
+            {!pending && clip.preview && !clip.preview.stale && (
+              <Link className="btn" href={`/app/studio?clip=${clip.id}`}>Add preview to Studio</Link>
+            )}
             <button className="btn" disabled={!editable || pending || !clip.history.undo_to} onClick={() => push("revision.undo", {}, "Undo")} title="Undo (Ctrl+Z)">
               ↶ Undo
             </button>

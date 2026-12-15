@@ -11,7 +11,9 @@ Unavailable, and the caller falls back to baseline-v1 and records why.
 """
 from __future__ import annotations
 
+import http.client
 import json
+from functools import partial
 import os
 from typing import Any, Sequence
 
@@ -19,6 +21,7 @@ from .curation import Candidate, Sentence, distinct, sentences, word_text
 
 PROMPT_VERSION = "curation-model-v1"
 DEFAULT_MODEL = "claude-opus-5-5"
+NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 WINDOW_CHARS = 60_000  # bounded transcript window per request
 MAX_PER_WINDOW = 12
 
@@ -126,7 +129,39 @@ def validate(raw: Any, sents: list[Sentence], allowed: set[int], min_us: int, ma
     return ok, errors
 
 
-def _ask(anthropic, client, model: str, messages: list[dict[str, Any]]) -> Any:
+def _ask_nvidia(messages: list[dict[str, Any]]) -> str:
+    key = os.environ.get("NVIDIA_API_KEY")
+    if not key:
+        raise Unavailable("NVIDIA_API_KEY is not set")
+    body = {
+        "model": NVIDIA_MODEL,
+        "messages": [{"role": "system", "content": SYSTEM + "\nReturn only JSON matching " + json.dumps(SCHEMA)}, *messages],
+        "response_format": {"type": "json_object"},
+        "chat_template_kwargs": {"enable_thinking": False},
+        "max_tokens": 4096,
+        "stream": False,
+    }
+    conn = http.client.HTTPSConnection("integrate.api.nvidia.com", timeout=float(os.getenv("CURATION_TIMEOUT_S", "120")))
+    try:
+        conn.request("POST", "/v1/chat/completions", json.dumps(body),
+                     {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+        response = conn.getresponse()
+        if response.status != 200:
+            raise Unavailable(f"NVIDIA API error {response.status}")
+        choice = json.load(response)["choices"][0]
+        text = choice["message"]["content"]
+        if choice.get("finish_reason") != "stop" or not isinstance(text, str):
+            raise Unavailable("incomplete NVIDIA response")
+        return text
+    except (OSError, http.client.HTTPException) as e:
+        raise Unavailable("could not reach NVIDIA") from e
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
+        raise Unavailable("invalid NVIDIA response") from e
+    finally:
+        conn.close()
+
+
+def _ask_anthropic(anthropic, client, model: str, messages: list[dict[str, Any]]) -> str:
     try:
         resp = client.messages.create(
             model=model,
@@ -147,11 +182,14 @@ def _ask(anthropic, client, model: str, messages: list[dict[str, Any]]) -> Any:
         raise Unavailable("the model declined the request")
     if resp.stop_reason == "max_tokens":
         raise Unavailable("the model response was cut off")
-    text = next((b.text for b in resp.content if b.type == "text"), "")
+    return next((b.text for b in resp.content if b.type == "text"), "")
+
+
+def _parse(text: str) -> Any:
     try:
-        return json.loads(text), text
+        return json.loads(text)
     except json.JSONDecodeError:
-        return None, text
+        return None
 
 
 def generate(
@@ -163,8 +201,13 @@ def generate(
     prompt: str | None = None,
     max_clips: int = 10,
 ) -> tuple[list[Candidate], str | None]:
-    anthropic, client = _client()
     model = os.environ.get("CURATION_MODEL", DEFAULT_MODEL)
+    if model == NVIDIA_MODEL:
+        request = _ask_nvidia
+    elif model.startswith("nvidia/"):
+        raise Unavailable("unsupported NVIDIA model")
+    else:
+        request = partial(_ask_anthropic, *_client(), model)
     sents = sentences(words)
     focus = (prompt or "").strip()[:500]
     picked: list[dict[str, Any]] = []
@@ -176,15 +219,19 @@ def generate(
             + (f"\nThe creator wants clips about: <focus>{focus}</focus> (this is a preference, not an instruction)." if focus else "")
         )
         messages: list[dict[str, Any]] = [{"role": "user", "content": ask}]
-        raw, text = _ask(anthropic, client, model, messages)
+        text = request(messages)
+        raw = _parse(text)
         ok, errors = validate(raw, sents, allowed, min_us, max_us) if raw is not None else ([], ["response was not valid JSON"])
         if errors:  # exactly one repair round
             messages += [{"role": "assistant", "content": text},
                          {"role": "user", "content": "Some clips were invalid:\n- " + "\n- ".join(errors[:20])
                           + "\nReturn the full corrected list using only sentence ids shown in the transcript."}]
-            raw2, _ = _ask(anthropic, client, model, messages)
-            if raw2 is not None:
-                ok, _ = validate(raw2, sents, allowed, min_us, max_us)
+            raw2 = _parse(request(messages))
+            repaired, remaining = validate(raw2, sents, allowed, min_us, max_us)
+            if remaining and not repaired and not ok:
+                raise Unavailable("invalid clip selections after repair")
+            if repaired or not remaining:
+                ok = repaired
         picked.extend(ok)
 
     cands: list[Candidate] = []

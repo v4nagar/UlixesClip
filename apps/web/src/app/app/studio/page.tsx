@@ -1,0 +1,957 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import { useSession } from "@/lib/session";
+import { api } from "@/lib/api";
+import {
+  activeAt,
+  makeLayer,
+  projectLength,
+  type MediaLayer,
+  clock,
+  draftStore,
+  duration,
+  empty,
+  exportSettings,
+  profiles,
+  pictureScale,
+  type Resolution,
+  inspect,
+  layout,
+  transitionLimit,
+  type TransitionKind,
+  locate,
+  looks,
+  ratios,
+  split,
+  total,
+  type Draft,
+  type Shot,
+} from "./sequence";
+import { LayerInspector, PreviewLayer, LayerRow, type LayerActions } from "./Layers";
+import { toggleKey, editTime } from "./keyframes";
+import { Monitor } from "./Monitor";
+import { TransitionTrack, TransitionEditor } from "./TransitionTrack";
+import { Library } from "./Library";
+import { Layer, Movement, Picture, Sound, TextStyle } from "./Tools";
+import "./studio.css";
+
+export default function Studio() {
+  const { org, me, canEdit } = useSession();
+  return canEdit ? (
+    <Editor storageKey={me.user.id + ":" + org.id} />
+  ) : (
+    <p>Ask a workspace editor for editing access.</p>
+  );
+}
+
+function Editor({ storageKey }: { storageKey: string }) {
+  const [draft, setDraft] = useState(empty);
+  const [tool, setTool] = useState("Trim");
+  const [ready, setReady] = useState(false);
+  const [save, setSave] = useState("Opening draft…");
+  const [error, setError] = useState("");
+  const [playing, play] = useState(false);
+  const [time, setTime] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [resolution, setResolution] = useState<Resolution>(1080);
+  const settings = exportSettings(draft.ratio, resolution);
+  const enlarged = draft.clips.some(
+    (s) =>
+      s.sourceWidth &&
+      s.sourceHeight &&
+      pictureScale(s, settings.width, settings.height, s.sourceWidth, s.sourceHeight) *
+        Math.max(s.zoom, s.motion?.zoom ?? 1) >
+        1.001,
+  );
+  const [zoom, setZoom] = useState(1);
+  const [result, setResult] = useState("");
+  const abort = useRef<AbortController | null>(null);
+  const past = useRef<Draft[]>([]),
+    future = useRef<Draft[]>([]);
+  const drag = useRef(-1);
+  const scroller = useRef<HTMLDivElement>(null);
+  const files = useRef<HTMLInputElement>(null),
+    music = useRef<HTMLInputElement>(null);
+  const layerFiles = useRef<HTMLInputElement>(null);
+  const [selected, setSelected] = useState("");
+  const [libraryLayer, setLibraryLayer] = useState(false);
+  const { clips, layers = [] } = draft;
+  const spans = layout(clips);
+  const [cutId, setCutId] = useState("");
+  const previewEnd = useRef<number | null>(null);
+  const [playbackId, setPlaybackId] = useState(0);
+  const transitionProps = {
+    spans,
+    len: projectLength(draft),
+    selected: clips.findIndex((s, j) => s.id === cutId && j < clips.length - 1),
+    select(j: number) {
+      setCutId(clips[j]?.id ?? "");
+      if (j >= 0) {
+        setSelected("");
+        seek(spans[j].right);
+      }
+    },
+    update(j: number, kind: TransitionKind | null, seconds: number, gesture?: string) {
+      const a = clips[j],
+        b = clips[j + 1],
+        copy = [...clips];
+      seconds = Math.min(transitionLimit(a, b), Math.max(1, Math.round(seconds * 30)) / 30);
+      copy[j] = { ...a, transition: kind ? { kind, to: b.id, seconds } : undefined };
+      change({ ...draft, clips: copy }, layout(copy)[j].right, gesture ? a.id + gesture : "");
+    },
+    preview(j: number) {
+      const s = spans[j];
+      setPlaybackId((n) => n + 1);
+      previewEnd.current = Math.min(len, s.until + 0.45);
+      setTime(Math.max(0, s.until - s.outgoing - 0.45));
+      play(true);
+    },
+  };
+  const len = projectLength(draft),
+    baseLength = total(clips);
+  const { i, local, offset } = locate(clips, time);
+  const tail = time >= baseLength && len > baseLength;
+  const c = clips[i];
+  const li = layers.findIndex((l) => l.id === selected);
+  const layer = layers[li];
+  const viewTime = Math.min(time, Math.max(0, len - 0.00001));
+  const canSplit = layer
+    ? time - layer.at >= 0.1 && layer.at + duration(layer) - time >= 0.1
+    : !tail && c && local * c.speed >= 0.1 && (duration(c) - local) * c.speed >= 0.1;
+  const actions: LayerActions = {
+    preview(start, end) {
+      setPlaybackId((n) => n + 1);
+      previewEnd.current = Math.min(len, end);
+      setTime(start);
+      play(true);
+    },
+    fail,
+    select(id, at) {
+      setCutId("");
+      setSelected(id);
+      seek(at ?? time);
+    },
+    update(next, t, field) {
+      setSelected(next.id);
+      const pos = t ?? (activeAt(next, time) ? time : next.at);
+      change({ ...draft, layers: layers.map((l) => (l.id === next.id ? next : l)) }, pos, field ? next.id + field : "");
+    },
+    reorder(id, delta, gesture) {
+      const copy = [...layers],
+        from = copy.findIndex((l) => l.id === id),
+        to = Math.max(0, Math.min(layers.length - 1, from + delta));
+      if (from < 0 || from === to) return;
+      copy.splice(to, 0, ...copy.splice(from, 1));
+      change({ ...draft, layers: copy }, time, gesture ? id + gesture : "");
+    },
+  };
+  function insertLayers(shots: Shot[], base = draft, at = time) {
+    const incoming = shots.map((s) => makeLayer(s, at));
+    setSelected(incoming[incoming.length - 1].id);
+    change({ ...base, layers: [...(base.layers ?? []), ...incoming] }, at, "", base);
+  }
+  function removeSelected() {
+    if (!layer) {
+      if (c && !tail) replace(1);
+      return;
+    }
+    setSelected("");
+    change({ ...draft, layers: layers.filter((l) => l.id !== layer.id) });
+  }
+  function duplicate() {
+    if (!layer) {
+      if (c && !tail) replace(1, c, { ...c, id: crypto.randomUUID() });
+      return;
+    }
+    const clone = { ...layer, id: crypto.randomUUID(), at: layer.at + duration(layer) };
+    setSelected(clone.id);
+    change({ ...draft, layers: [...layers, clone] }, clone.at);
+  }
+  function splitHere() {
+    if (layer) {
+      if (!canSplit) return;
+      const cut = layer.start + (time - layer.at) * layer.speed;
+      const right = { ...layer, id: crypto.randomUUID(), start: cut, at: time, enter: undefined };
+      const copy = [...layers];
+      copy.splice(li, 1, { ...layer, end: cut, exit: undefined }, right);
+      setSelected(right.id);
+      change({ ...draft, layers: copy });
+      return;
+    }
+    const parts = c && split(c, local);
+    if (parts) replace(1, ...parts);
+  }
+  const lastEdit = useRef({ field: "", at: 0 });
+  const current = useRef(draft);
+  current.current = draft;
+  function fail(msg: string) {
+    play(false);
+    setError(msg);
+  }
+  useEffect(() => {
+    let live = true;
+    async function init() {
+      let initial: Draft = empty;
+      try {
+        initial = (await draftStore(storageKey)) || empty;
+      } catch {
+        if (live) setError("Browser storage is unavailable. Export before leaving.");
+      }
+      if (!live) return;
+      const url = new URL(location.href),
+        id = url.searchParams.get("clip");
+      if (id && /^[a-f0-9-]{36}$/i.test(id)) {
+        try {
+          const item = await api<{ title: string; preview?: { url: string; stale: boolean } }>(
+            "GET",
+            "/v1/clips/" + id,
+          );
+          if (!item.preview || item.preview.stale)
+            throw Error("Wait for the current clip preview to finish, then try again.");
+          const res = await fetch(item.preview.url);
+          if (!res.ok) throw Error("Preview unavailable.");
+          const shot = await inspect(new File([await res.blob()], item.title + ".mp4", { type: "video/mp4" }));
+          if (!live) return;
+          past.current = [initial];
+          setTime(total(initial.clips));
+          initial = { ...initial, clips: [...initial.clips, shot] };
+        } catch (e) {
+          if (live) setError(String(e));
+        }
+        if (live) history.replaceState(null, "", url.pathname);
+      }
+      if (live) {
+        setDraft(initial);
+        setReady(true);
+      }
+    }
+    init();
+    return () => {
+      live = false;
+      abort.current?.abort();
+    };
+  }, [storageKey]);
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    setSave("Saving…");
+    const persist = () =>
+      draftStore(storageKey, draft)
+        .then(() => {
+          if (active) setSave("Saved in this browser");
+        })
+        .catch(() => {
+          if (active) setSave("Unsaved · check browser storage");
+        });
+    let pending = true;
+    const timer = setTimeout(() => {
+      pending = false;
+      void persist();
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      if (pending && current.current === draft) void persist();
+    };
+  }, [draft, ready, storageKey]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !playing || !len || zoom === 1) return;
+    const x = (time / len) * el.scrollWidth;
+    if (x < el.scrollLeft || x > el.scrollLeft + el.clientWidth - 12)
+      el.scrollLeft = Math.max(0, x - el.clientWidth / 4);
+  }, [time, playing, zoom, len]);
+  useEffect(
+    () => () => {
+      if (result) URL.revokeObjectURL(result);
+    },
+    [result],
+  );
+  function seek(t: number) {
+    previewEnd.current = null;
+    play(false);
+    setTime(Math.max(0, Math.min(len, t)));
+  }
+  function tick(t: number) {
+    if (previewEnd.current !== null && t >= previewEnd.current) {
+      seek(previewEnd.current);
+      return false;
+    }
+    if (t >= len - 0.00001) {
+      play(false);
+      setTime(len);
+    } else setTime(t);
+    return t < len - 0.00001;
+  }
+  function toggle() {
+    previewEnd.current = null;
+    if (!len) return;
+    if (time >= len - 0.001) setTime(0);
+    play(!playing);
+  }
+  function change(next: Draft, t = time, field = "", previous = draft) {
+    previewEnd.current = null;
+    play(false);
+    setResult("");
+    const last = lastEdit.current;
+    if (!field || last.field !== field || Date.now() - last.at > 600)
+      past.current = [...past.current.slice(-49), previous];
+    lastEdit.current = { field, at: Date.now() };
+    future.current = [];
+    setDraft(next);
+    setTime(Math.min(t, projectLength(next)));
+  }
+  function undo(redo = false) {
+    const next = (redo ? future : past).current.pop();
+    if (!next) return;
+    (redo ? past : future).current.push(draft);
+    lastEdit.current.field = "";
+    play(false);
+    setResult("");
+    setDraft(next);
+    setTime(Math.min(time, projectLength(next)));
+  }
+  function update(patch: Partial<Shot>) {
+    const copy = [...clips];
+    copy[i] = { ...c, ...patch };
+    const span = layout(copy)[i];
+    change(
+      { ...draft, clips: copy },
+      Math.max(
+        span.left,
+        Math.min(
+          span.right - 0.00001,
+          patch.start !== undefined ? span.left : patch.end !== undefined ? span.right : span.at + local,
+        ),
+      ),
+      c.id + Object.keys(patch)[0],
+    );
+  }
+  function replace(n: number, ...shots: Shot[]) {
+    const copy = [...clips];
+    copy.splice(i, n, ...shots);
+    const updated = layout(copy);
+    change({ ...draft, clips: copy }, updated[shots.length > 1 ? i + 1 : i]?.left ?? total(copy));
+  }
+  function move(from: number, to: number) {
+    if (from === to || !clips[from] || !clips[to]) return;
+    const copy = [...clips];
+    copy.splice(to, 0, ...copy.splice(from, 1));
+    change({ ...draft, clips: copy }, layout(copy)[to].left);
+  }
+  async function add(list: File[], asLayer = false, at = time) {
+    if (!list.length) return;
+    play(false);
+    setBusy(true);
+    setError("");
+    try {
+      const shots = [];
+      for (const f of list) shots.push(await inspect(f));
+      const base = current.current;
+      if (asLayer) {
+        insertLayers(shots, base, at);
+        return;
+      }
+      setSelected("");
+      change({ ...base, clips: [...base.clips, ...shots] }, total(base.clips), "", base);
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function download() {
+    play(false);
+    setProgress(0);
+    setError("");
+    setResult("");
+    const controller = new AbortController();
+    abort.current = controller;
+    try {
+      const { render } = await import("./render");
+      const blob = await render(draft, resolution, controller.signal, setProgress);
+      if (controller.signal.aborted) return;
+      const href = URL.createObjectURL(blob);
+      setResult(href);
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = (draft.name || "Studio") + ".mp4";
+      a.click();
+    } catch (e) {
+      if (!controller.signal.aborted) fail("Export failed. " + String(e));
+    } finally {
+      setProgress(null);
+    }
+  }
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (
+        !ready ||
+        busy ||
+        progress !== null ||
+        (e.target instanceof HTMLElement &&
+          e.target.closest("input,select,textarea") &&
+          !(e.target instanceof HTMLInputElement && e.target.type === "range" && e.key.toLowerCase() === "k")) ||
+        (e.code === "Space" && e.target instanceof HTMLButtonElement)
+      )
+        return;
+      const cmd = e.ctrlKey || e.metaKey;
+      if (cmd && e.key.toLowerCase() === "z") undo(e.shiftKey);
+      else if (e.code === "Space") toggle();
+      else if (layer && e.key.toLowerCase() === "k" && !cmd && !e.repeat) {
+        const at = editTime(layer, time);
+        actions.update(toggleKey(layer, at), at);
+      } else if ((layer || c) && e.key === "Delete") removeSelected();
+      else if (canSplit && e.key.toLowerCase() === "s" && !cmd) splitHere();
+      else if (len && e.key === "ArrowLeft") seek(time - 1 / 30);
+      else if (len && e.key === "ArrowRight") seek(time + 1 / 30);
+      else return;
+      e.preventDefault();
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+  if (!ready) return <p>Opening Studio…</p>;
+  function slider(
+    label: string,
+    key: "volume" | "x" | "y" | "zoom" | "position" | "size" | "fade",
+    min = 0,
+    max = 1,
+    step = 0.01,
+  ) {
+    return (
+      <label>
+        {label} · {key === "fade" ? c[key] + "s" : key === "size" ? c[key] : Math.round(c[key] * 100) + "%"}
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={c[key]}
+          onChange={(e) => update({ [key]: +e.target.value })}
+        />
+      </label>
+    );
+  }
+  return (
+    <div
+      className="studio"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        if (!busy && progress === null && e.dataTransfer.files.length) add(Array.from(e.dataTransfer.files));
+      }}
+    >
+      {error && (
+        <div role="alert" className="alert bad">
+          {error} <button onClick={() => setError("")}>Dismiss</button>
+        </div>
+      )}
+      {progress !== null && (
+        <div className="rendering" role="status">
+          Rendering MP4 · {progress}% <progress max={100} value={progress} />
+          <button onClick={() => abort.current?.abort()}>Cancel</button>
+        </div>
+      )}
+      <fieldset disabled={busy || progress !== null}>
+        <div className="tools heading">
+          <h1>Studio</h1>
+          <div className="name">
+            <input
+              aria-label="Edit name"
+              value={draft.name}
+              onChange={(e) => change({ ...draft, name: e.target.value }, time, "name")}
+            />
+            <small>{busy ? "Importing…" : save}</small>
+          </div>
+          <button disabled={!past.current.length} onClick={() => undo()}>
+            ↶ Undo
+          </button>
+          <button disabled={!future.current.length} onClick={() => undo(true)}>
+            ↷ Redo
+          </button>
+          <button
+            onClick={() => {
+              if (confirm("Clear the current draft and start a new edit?")) change(empty, 0);
+            }}
+          >
+            New edit
+          </button>
+          <select
+            aria-label="Resolution"
+            value={resolution}
+            onChange={(e) => {
+              setResolution(Number(e.target.value) as Resolution);
+              setResult("");
+            }}
+          >
+            <option value="720">720p · HD</option>
+            <option value="1080">1080p · High</option>
+            <option value="1440">1440p · QHD</option>
+            <option value="2160">2160p · 4K</option>
+          </select>
+          <button className="primary" disabled={!len} onClick={download}>
+            Export MP4 ↗
+          </button>
+          {result && (
+            <a href={result} download={draft.name + ".mp4"}>
+              Download again
+            </a>
+          )}
+        </div>
+        <div className="export-info">
+          <small>
+            {settings.width} × {settings.height} · 30 fps · {profiles[resolution]} Mbps target · 48 kHz stereo
+          </small>
+          {enlarged && (
+            <small>
+              Some clips will be enlarged. For sharper results, use originals or finished exports instead of previews.
+            </small>
+          )}
+        </div>
+        <div className="desk">
+          <section className="panel assets">
+            <h2>Media</h2>
+            <input
+              hidden
+              ref={files}
+              type="file"
+              accept="video/*,image/jpeg,image/png,image/webp"
+              multiple
+              onChange={(e) => {
+                add(Array.from(e.target.files || []));
+                e.target.value = "";
+              }}
+            />
+            <button className="drop" onClick={() => files.current?.click()}>
+              ＋ Add clips or images<small>or drop files here</small>
+            </button>
+            <input
+              type="file"
+              hidden
+              multiple
+              aria-label="Layer files"
+              ref={layerFiles}
+              accept="video/*,image/jpeg,image/png,image/webp"
+              onChange={(e) => {
+                add(Array.from(e.target.files ?? []), true);
+                e.target.value = "";
+              }}
+            />
+            <button className="add-layer" onClick={() => layerFiles.current?.click()}>
+              ＋ Add video or image layer
+            </button>
+            <h3>Soundtrack</h3>
+            <input
+              hidden
+              ref={music}
+              type="file"
+              accept="audio/*"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) change({ ...draft, music: file });
+                e.target.value = "";
+              }}
+            />
+            <button onClick={() => music.current?.click()}>{draft.music ? "Replace music" : "＋ Add music"}</button>
+            {draft.music && (
+              <>
+                <small>{draft.music.name}</small>
+                <label>
+                  Music · {Math.round(draft.level * 100)}%
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step=".01"
+                    value={draft.level}
+                    onChange={(e) => change({ ...draft, level: +e.target.value }, time, "music")}
+                  />
+                </label>
+                <button onClick={() => change({ ...draft, music: undefined })}>Remove music</button>
+              </>
+            )}
+            <h3>Workspace</h3>
+            <label className="layer-option">
+              <input type="checkbox" checked={libraryLayer} onChange={(e) => setLibraryLayer(e.target.checked)} />{" "}
+              Import as layer
+            </label>
+            <Library add={(list) => add(list, libraryLayer)} fail={fail} />
+          </section>
+          <section className="screen">
+            <div className="tools">
+              <span>Preview</span>
+              <select
+                aria-label="Canvas ratio"
+                value={draft.ratio}
+                onChange={(e) => change({ ...draft, ratio: e.target.value as Draft["ratio"] })}
+              >
+                {Object.keys(ratios).map((r) => (
+                  <option key={r}>{r}</option>
+                ))}
+              </select>
+            </div>
+            <div className="stage" onClick={toggle}>
+              {len ? (
+                <div
+                  className="composite"
+                  style={{
+                    aspectRatio: ratios[draft.ratio].join("/"),
+                    width: "min(100cqw, " + (100 * ratios[draft.ratio][0]) / ratios[draft.ratio][1] + "cqh)",
+                  }}
+                >
+                  <Monitor
+                    draft={draft}
+                    time={time}
+                    playing={playing}
+                    tick={tick}
+                    fail={fail}
+                    playbackId={playbackId}
+                  />
+                  {layers
+                    .filter((l) => activeAt(l, viewTime))
+                    .map((l) => (
+                      <PreviewLayer
+                        key={l.id}
+                        l={l}
+                        time={viewTime}
+                        ratio={draft.ratio}
+                        selected={selected === l.id}
+                        playing={playing}
+                        actions={actions}
+                        locked={busy || progress !== null}
+                      />
+                    ))}
+                </div>
+              ) : (
+                <div>
+                  <strong>Build your first cut</strong>
+                  <p>Add videos, photos or workspace clips.</p>
+                  <button onClick={() => files.current?.click()}>Choose media</button>
+                </div>
+              )}
+            </div>
+            <div className="transport">
+              <button disabled={!len} onClick={() => seek(0)} aria-label="Go to beginning">
+                |◀
+              </button>
+              <button disabled={!len} onClick={toggle}>
+                {playing ? "Ⅱ Pause" : "▶ Play"}
+              </button>
+              <output>
+                {clock(time)} / {clock(len)}
+              </output>
+            </div>
+          </section>
+          <section className="panel inspector" key={layer?.id ?? "base"}>
+            {layer ? (
+              <>
+                <LayerInspector l={layer} time={time} index={li} count={layers.length} actions={actions} />
+                <button onClick={() => setSelected("")}>Done</button>
+              </>
+            ) : (
+              <>
+                <h2>{c ? "Clip " + (i + 1) : "Inspector"}</h2>
+                {!c || tail ? (
+                  <p>Select a timeline clip to trim it, change its look or add text.</p>
+                ) : (
+                  <>
+                    <small>{c.file.name}</small>
+                    <div className="tool-picker" role="group" aria-label="Clip tools">
+                      {["Trim", "Picture", "Motion", "Text", "Overlay", "Audio"].map((name) => (
+                        <button
+                          key={name}
+                          aria-pressed={tool === name}
+                          onClick={(e) => {
+                            setTool(name);
+                            e.currentTarget.closest(".inspector")?.scrollTo(0, 0);
+                          }}
+                        >
+                          {name}
+                        </button>
+                      ))}
+                    </div>
+                    {tool === "Trim" && (
+                      <>
+                        <div
+                          className="trimmer"
+                          style={{
+                            background:
+                              "linear-gradient(to right,var(--border) " +
+                              (100 * c.start) / c.length +
+                              "%,var(--hot) " +
+                              (100 * c.start) / c.length +
+                              "% " +
+                              (100 * c.end) / c.length +
+                              "%,var(--border) " +
+                              (100 * c.end) / c.length +
+                              "%)",
+                          }}
+                        >
+                          {(["start", "end"] as const).map((k) => (
+                            <input
+                              type="range"
+                              key={k}
+                              min="0"
+                              max={c.length}
+                              step=".01"
+                              value={c[k]}
+                              aria-label={k === "start" ? "Trim start" : "Trim end"}
+                              onChange={(e) =>
+                                update({
+                                  [k]:
+                                    k === "start"
+                                      ? Math.min(c.end - 0.1, +e.target.value)
+                                      : Math.max(c.start + 0.1, +e.target.value),
+                                })
+                              }
+                            />
+                          ))}
+                        </div>
+                        <div className="pair">
+                          {(["start", "end"] as const).map((k) => (
+                            <label key={k}>
+                              {k === "start" ? "In" : "Out"} (s)
+                              <input
+                                key={c.id + k + c[k]}
+                                type="number"
+                                step=".01"
+                                min="0"
+                                max={c.length}
+                                defaultValue={+c[k].toFixed(3)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") e.currentTarget.blur();
+                                }}
+                                onBlur={(e) => {
+                                  const n = e.target.valueAsNumber;
+                                  if (n >= 0 && n <= c.length && (k === "start" ? c.end - n : n - c.start) >= 0.1)
+                                    update({ [k]: n });
+                                  else e.target.value = String(c[k]);
+                                }}
+                              />
+                            </label>
+                          ))}
+                        </div>
+                        <div className="pair">
+                          <label>
+                            Frame
+                            <select value={c.fit} onChange={(e) => update({ fit: e.target.value as Shot["fit"] })}>
+                              <option value="contain">Fit</option>
+                              <option value="cover">Fill</option>
+                            </select>
+                          </label>
+                          <label>
+                            Speed
+                            <select value={c.speed} onChange={(e) => update({ speed: +e.target.value })}>
+                              {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4].map((n) => (
+                                <option key={n} value={n}>
+                                  {n}×
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                        <div className="pair">
+                          <button disabled={!canSplit} onClick={() => update({ start: c.start + local * c.speed })}>
+                            Trim left
+                          </button>
+                          <button disabled={!canSplit} onClick={() => update({ end: c.start + local * c.speed })}>
+                            Trim right
+                          </button>
+                        </div>
+                        <button onClick={() => update({ start: 0, end: c.image ? 4 : c.length, speed: 1 })}>
+                          Reset trim &amp; speed
+                        </button>
+                      </>
+                    )}
+                    {tool === "Audio" && <Sound c={c} update={update} />}
+                    {tool === "Overlay" && <Layer c={c} update={update} />}
+                    {tool === "Text" && (
+                      <>
+                        <h3>Title overlay</h3>
+                        <textarea
+                          aria-label="Title overlay"
+                          placeholder="Type your text…"
+                          value={c.title}
+                          maxLength={180}
+                          rows={2}
+                          onChange={(e) => update({ title: e.target.value })}
+                        />
+                        {c.title && (
+                          <>
+                            <input
+                              type="color"
+                              aria-label="Text color"
+                              value={c.color}
+                              onChange={(e) => update({ color: e.target.value })}
+                            />
+                            {slider("Text size", "size", 2, 15, 1)}
+                            {slider("Height", "position", 0.06, 0.94)}
+                            <TextStyle c={c} update={update} />
+                          </>
+                        )}
+                      </>
+                    )}
+                    {tool === "Picture" && (
+                      <>
+                        <select aria-label="Filter" value={c.look} onChange={(e) => update({ look: e.target.value })}>
+                          {Object.keys(looks).map((s) => (
+                            <option key={s}>{s}</option>
+                          ))}
+                        </select>
+                        {slider("Fade to black", "fade", 0, 2, 0.1)}
+                        <Picture c={c} update={update} />
+                      </>
+                    )}
+                    {tool === "Motion" && (
+                      <>
+                        <h3>{c.motion ? "Start frame" : "Framing"}</h3>
+                        {slider("Zoom", "zoom", 1, 3)}
+                        {slider("Horizontal", "x")}
+                        {slider("Vertical", "y")}
+                        <Movement c={c} update={update} seek={(t) => seek(offset + t)} />
+                      </>
+                    )}
+                  </>
+                )}
+              </>
+            )}{" "}
+          </section>
+        </div>
+        <section className="sequence-panel">
+          <div className="tools">
+            <h2>Timeline</h2>
+            <button title="S" disabled={!canSplit} onClick={splitHere}>
+              ✂ Split
+            </button>
+            <button disabled={!layer && (!c || tail)} onClick={duplicate}>
+              Duplicate
+            </button>
+            {layer ? (
+              <button onClick={() => setSelected("")}>Deselect layer</button>
+            ) : (
+              <>
+                <button disabled={!i || tail} onClick={() => move(i, i - 1)}>
+                  ← Earlier
+                </button>
+                <button disabled={i >= clips.length - 1 || tail} onClick={() => move(i, i + 1)}>
+                  Later →
+                </button>
+              </>
+            )}
+            <button disabled={!layer && (!c || tail)} onClick={removeSelected}>
+              Delete
+            </button>
+            <button className="add-layer" onClick={() => layerFiles.current?.click()}>
+              ＋ Layer
+            </button>
+            <label className="zoom">
+              Zoom
+              <input type="range" min="1" max="8" step=".25" value={zoom} onChange={(e) => setZoom(+e.target.value)} />
+            </label>
+          </div>
+          <TransitionEditor {...transitionProps} />
+          <div className="scroll" ref={scroller}>
+            <div className="track" style={{ width: zoom * 100 + "%" }}>
+              {len > 0 && (
+                <div className="time-ruler" aria-hidden="true">
+                  {Array.from({ length: Math.round(4 * zoom) + 1 }, (_, n) => (
+                    <span key={n}>{clock((len * n) / Math.round(4 * zoom))}</span>
+                  ))}
+                </div>
+              )}
+              <input
+                aria-label="Playhead"
+                type="range"
+                min={0}
+                max={len || 1}
+                step=".001"
+                value={time}
+                onChange={(e) => seek(+e.target.value)}
+              />
+              <div
+                className="layer-drop"
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (busy || progress !== null) return;
+                  const r = e.currentTarget.getBoundingClientRect();
+                  const at = Math.max(0, Math.min(len, (len * (e.clientX - r.left)) / r.width));
+                  if (e.dataTransfer.files.length) add(Array.from(e.dataTransfer.files), true, at);
+                  else if (clips[drag.current]) insertLayers([clips[drag.current]], draft, at);
+                  drag.current = -1;
+                }}
+              >
+                Drop a file or main clip here at the desired start time
+              </div>
+              {layers
+                .map((l, index) => (
+                  <LayerRow
+                    key={l.id}
+                    time={time}
+                    index={index}
+                    l={l}
+                    len={len}
+                    selected={selected === l.id}
+                    actions={actions}
+                  />
+                ))
+                .reverse()}
+              <TransitionTrack {...transitionProps} />
+              <div className="strip" onDragEnd={() => (drag.current = -1)}>
+                {!len && <small>Drop clips to start your sequence</small>}
+                {clips.map((s, j) => (
+                  <button
+                    className="block"
+                    key={s.id}
+                    aria-pressed={!layer && !tail && i === j}
+                    draggable
+                    onDragStart={(e) => {
+                      drag.current = j;
+                      e.dataTransfer.setData("text/plain", s.id);
+                    }}
+                    onDragEnd={() => (drag.current = -1)}
+                    onDrop={(e) => {
+                      if (drag.current >= 0) {
+                        e.preventDefault();
+                        move(drag.current, j);
+                      }
+                    }}
+                    onClick={() => {
+                      setSelected("");
+                      setCutId("");
+                      seek(spans[j].left);
+                    }}
+                    style={{
+                      width: (100 * (spans[j].right - spans[j].left)) / len + "%",
+                      backgroundImage: "linear-gradient(90deg,#10182766,#101827cc),url(" + s.thumb + ")",
+                    }}
+                    title={s.file.name}
+                  >
+                    <span>
+                      {j + 1} · {s.file.name}
+                    </span>
+                    <span>
+                      {duration(s).toFixed(2)}s {s.title && " · T"}
+                      {s.overlay && " · Image"}
+                      {s.motion && " · Motion"}
+                      {s.muted && " · Muted"}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              {draft.music && <div className="song">♫ {draft.music.name}</div>}
+              {len > 0 && <div className="needle" style={{ left: (100 * time) / len + "%" }} />}
+            </div>
+          </div>
+          <small>
+            Drag layers to move · Drag edges to trim · Drag up or down to stack · Space to play · S to split · ← → step
+            one frame · Ctrl Z to undo
+          </small>
+        </section>
+      </fieldset>
+    </div>
+  );
+}

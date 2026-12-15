@@ -9,6 +9,7 @@ import { SessionCtx } from "@/lib/session";
 
 const NAV = [
   { href: "/app/projects", label: "Projects" },
+  { href: "/app/studio", label: "Studio" },
   { href: "/app/create", label: "New project" },
   { href: "/app/exports", label: "Exports" },
   { href: "/app/publishing", label: "Publishing" },

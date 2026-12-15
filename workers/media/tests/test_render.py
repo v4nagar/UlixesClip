@@ -16,6 +16,12 @@ S = 1_000_000
 PORTRAIT = REPO_ROOT / "fixtures" / "images" / "portrait-nasa-pd.jpg"
 
 
+def test_export_quality_is_part_of_cache_key(monkeypatch):
+    before = render.cache_key("org", {}, "source", "final", True)
+    monkeypatch.setitem(render.PRESETS["final"], "crf", 20)
+    assert before != render.cache_key("org", {}, "source", "final", True)
+
+
 def comp(spans, *, canvas=(1080, 1920), fps=(30, 1), captions_on=True, tracks=None, style=None):
     return {
         "schema_version": 1, "revision": 1, "source_asset_id": "a", "transcript_version_id": "t",

@@ -1,7 +1,7 @@
 # UlixesClip
 
 Turn long talking-head videos (interviews, lessons, webinars, podcasts) into short, captioned, vertically reframed clips
-that you can correct, trim, reorder, reframe and export — running entirely on your own machine.
+that you can correct, trim, reorder, reframe and export — running locally by default.
 
 - Product/engineering spec: [docs/SPEC.md](docs/SPEC.md)
 - Progress, evidence and known limitations: [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md)
@@ -25,7 +25,7 @@ that you can correct, trim, reorder, reframe and export — running entirely on 
 | Publishing: YouTube (OAuth + PKCE, approval, scheduling with time zones, resumable upload, unknown-result recovery) | Implemented and tested against a local fake of the documented API. **Never posted to real YouTube; sandbox run pending credentials** |
 | Resumable multipart upload, ffprobe validation, proxy + thumbnail | Local, real (FFmpeg) |
 | Speech recognition | Local, real ([faster-whisper](https://github.com/SYSTRAN/faster-whisper) on CPU; model downloaded once) |
-| Clip suggestions | Local rule-based baseline. **Model-assisted curation is implemented but was never run live** (needs `ANTHROPIC_API_KEY`, optional extra) |
+| Clip suggestions | Local rules by default. Optional NVIDIA Nemotron clip selection with local fallback |
 | Vertical previews, burned-in captions, exports (MP4 + SRT + VTT) | Local, real (FFmpeg/libx264) |
 | Editor: word corrections, cut, trim, reorder, crop, undo/redo, conflict-safe saves | Local, real |
 | Retention, deletion, crash recovery, cleanup sweeper | Local, real |
@@ -33,6 +33,26 @@ that you can correct, trim, reorder, reframe and export — running entirely on 
 | Backups, alarms, metrics, deployment preflight | Local, real (online backup verified by a restore; `pnpm ops:alarms`; `pnpm preflight --production`) |
 | Developer API: workspace API keys (read/write), quotas, request logs | Local, real (M9) |
 | Email (verification, invites), SSO, other social networks | **Not implemented** |
+
+## Multi-clip editing in Studio
+
+Studio defaults to high-quality 1080p at a target of 20 Mbps. Use the resolution menu for 720p (8 Mbps), 1440p (32 Mbps) or 2160p (60 Mbps). Frames are encoded at 30 fps with 48 kHz stereo. Actual bitrate depends on the footage and encoder. For best results, import original media or full-quality exports. Enlarging a preview cannot recover missing detail.
+
+Open **Studio** in the sidebar with an editor account. Drop videos and still images onto the page, or add completed workspace exports. **Add preview to Studio** in the clip editor imports the current rendered preview at preview quality. These are snapshots, so later edits to the original clip won't update the sequence.
+
+Drag clips to reorder them. Use the playhead and **Split** to isolate a section, then adjust its trim, volume, speed, framing, title or filter. A separate music track plays from the beginning. Space toggles playback, S splits, and the arrow keys step through the sequence at 30 fps.
+
+Click **+** above a cut in the main track to add **Fade**, **Zoom**, **Slide** or **Blur**. Drag either end of the transition or use the duration slider, then choose **Preview cut**. Each transition overlaps both clips and crossfades their audio, shortening the sequence by the overlap. Durations use 30 fps increments up to five seconds or half the shorter clip, whichever is less. Independent layers and music keep their timeline positions.
+
+Choose **＋ Layer** to stack videos or images at the playhead, or drop files onto the dashed timeline row at the desired start time. **Import as layer** works with workspace media. Each layer has its own row. Drag it sideways to move, vertically to change the stack, and drag either edge to trim. The top row appears in front. Drag the layer on the preview to position it and use its corner handle to resize. The inspector includes exact timing, opacity and independent video volume. Layers can cross cuts or extend beyond the main track, where the background is black.
+
+Select a video or image layer and choose **In** and **Out** under **Animations**. Choose Fade, Zoom, Pop, Spin or a slide from or to a canvas edge. Drag the green entrance or purple exit bar below the layer to adjust duration in 30 fps increments, or use the inspector sliders and preview buttons. Choose **None** to remove either effect. These visual effects follow the layer edges, leave audio unchanged and work with keyframes. If trimming makes the layer too short for both effects, Studio shortens them to fit.
+
+To animate a video or image layer, select its row and choose **◇ Add key** or press **K**. Move the playhead and drag the layer, resize its corner, turn the rotation handle or adjust opacity. Each key stores all four settings. Once a layer has a key, edits at a new time create another automatically. Drag a diamond to retime it, use the arrows beside **Add key** to travel between keys, or choose **Ease to next key** at the start of a transition. **Clear keyframes** keeps the current pose. Trimming hides keys outside the source range and extending the trim restores them.
+
+Select a main clip to open its tools. **Trim** can remove footage to either side of the playhead. **Picture** adjusts color, rotation, mirroring and the canvas background. **Motion** interpolates zoom and position between the start and end frames. **Text** sets the title font, background and timing. **Overlay** attaches an image to that main clip. **Audio** controls the clip’s volume, mute and fades independently of the soundtrack.
+
+Studio stores one draft per account and workspace in this browser's IndexedDB. Wait for **Saved in this browser** before closing the tab. Clearing site data removes the draft. **New edit** replaces it. Export downloads an MP4 directly to the device and does not add a server export. Use Chrome or Edge on localhost or HTTPS with H.264 encoding support. Long projects can exceed browser memory or storage limits.
 
 ## Layout
 
@@ -179,7 +199,8 @@ All settings have working local defaults in [.env.example](.env.example). The on
 | `ASR_MODEL` | `small` | `tiny`, `base`, `small`, `medium` (download it first with `pnpm models:download <name>`) |
 | `ASR_DEVICE` / `ASR_COMPUTE_TYPE` | `cpu` / `int8` | faster-whisper device settings |
 | `ANALYZE_CONCURRENCY_PER_ORG` | `2` | Analyses running at once per workspace |
-| `CURATION_MODE` | `baseline` | `model` uses Claude for clip selection (needs `ANTHROPIC_API_KEY` and `pip install -e "workers/media[model-curation]"`); falls back to baseline. Not verified live |
+| `CURATION_MODE` | `baseline` | `model` sends transcript text, sentence times and the optional focus prompt to the configured provider. API errors fall back to local rules. Restart the media worker after configuration changes |
+| `CURATION_MODEL` | Claude if omitted | Set to `nvidia/nemotron-3.5-super-vl-120b-a12b` with `NVIDIA_API_KEY` in the worker environment for NVIDIA’s free endpoint. No extra packages required. Claude requires `ANTHROPIC_API_KEY` and `pip install -e "workers/media[model-curation]"` |
 | `SOURCE_RETENTION_DAYS` | `30` | Source videos are deleted automatically after this many days; clips, transcripts and finished exports stay |
 | `SWEEP_INTERVAL_SECONDS` | `600` | How often the worker runs the retention/cleanup sweep (`0` disables; run `pnpm sweep` by hand instead) |
 | `MAX_SOURCE_BYTES` / `MAX_SOURCE_DURATION_US` | 5 GiB / 2 h | Upload limits |

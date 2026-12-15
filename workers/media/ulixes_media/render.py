@@ -31,7 +31,7 @@ SYNC_TOLERANCE_US = 80_000
 
 PRESETS: dict[str, dict[str, Any]] = {
     "preview": {"scale": 0.5, "crf": 28, "x264": "veryfast", "audio_kbps": 96},
-    "final": {"scale": 1.0, "crf": 20, "x264": "medium", "audio_kbps": 160},
+    "final": {"scale": 1.0, "crf": 17, "x264": "medium", "audio_kbps": 256},
 }
 
 
@@ -142,7 +142,7 @@ def compile_plan(composition: Mapping[str, Any], src: Source, words: Sequence[Ma
 
 def cache_key(org: str, composition: Mapping[str, Any], src_sha: str, preset: str, burn: bool) -> str:
     """Tenant, composition content, source checksum, renderer, font bundle and preset (spec §10)."""
-    body = json.dumps([org, composition, src_sha, RENDERER_VERSION, fonts.bundle_version(), preset, burn],
+    body = json.dumps([org, composition, src_sha, RENDERER_VERSION, fonts.bundle_version(), preset, PRESETS[preset], burn],
                       sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(body.encode()).hexdigest()
 

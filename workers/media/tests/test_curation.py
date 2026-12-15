@@ -128,6 +128,7 @@ class FakeAnthropic:
 
 @pytest.fixture
 def fake(monkeypatch):
+    monkeypatch.setenv("CURATION_MODEL", curation_model.DEFAULT_MODEL)
     def install(replies):
         f = FakeAnthropic(replies)
         monkeypatch.setattr(curation_model, "_client", lambda: (FakeAnthropic, f))
@@ -140,6 +141,7 @@ def clip(a, b, score=80, title="T"):
 
 
 def test_model_unavailable_without_key(monkeypatch):
+    monkeypatch.setenv("CURATION_MODEL", curation_model.DEFAULT_MODEL)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     with pytest.raises(curation_model.Unavailable):
         curation_model.generate(make_words(TALK), min_us=S, max_us=10 * S, interval=(0, 60 * S))
@@ -199,3 +201,59 @@ def test_initial_composition_applies_the_brand_kit_snapshot():
     plain = initial_composition(asset_id="a", transcript_version_id="t", aspect="9:16", fps_num=30, fps_den=1,
                                 start_us=0, end_us=20_000_000, asset_duration_us=60_000_000, brand=None)
     assert plain["captions"]["enabled"] is True and plain["captions"]["style"]["fill"] == "#FFFFFF"
+
+
+@pytest.fixture
+def nvidia(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("CURATION_MODEL", curation_model.NVIDIA_MODEL)
+    monkeypatch.setenv("NVIDIA_API_KEY", "test-key")
+    conn = Mock()
+    monkeypatch.setattr(curation_model.http.client, "HTTPSConnection", lambda host, timeout: conn)
+    return conn
+
+
+def run_selection():
+    return curation_model.generate(make_words(TALK), min_us=8 * S, max_us=20 * S, interval=(0, 60 * S))
+
+
+def test_nvidia_selection(nvidia):
+    response = nvidia.getresponse.return_value
+    response.status = 200
+    choice = {"finish_reason": "stop", "message": {"content": json.dumps({"clips": [clip(0, 2)]})}}
+    response.read.return_value = json.dumps({"choices": [choice]}).encode()
+    clips, msg = run_selection()
+    assert msg is None and clips[0].method == "model-v1:" + curation_model.NVIDIA_MODEL
+    method, path, body, headers = nvidia.request.call_args.args
+    assert (method, path) == ("POST", "/v1/chat/completions")
+    assert headers["Authorization"] == "Bearer test-key"
+    assert json.loads(body)["model"] == curation_model.NVIDIA_MODEL
+    assert "test-key" not in body
+    nvidia.close.assert_called_once()
+
+
+def test_nvidia_missing_key(nvidia, monkeypatch):
+    monkeypatch.delenv("NVIDIA_API_KEY")
+    with pytest.raises(curation_model.Unavailable, match="NVIDIA_API_KEY"):
+        run_selection()
+    nvidia.request.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [401, 429, 503, 200])
+def test_nvidia_unavailable(nvidia, status):
+    response = nvidia.getresponse.return_value
+    response.status = status
+    response.read.return_value = b'{"choices":[]}'
+    with pytest.raises(curation_model.Unavailable):
+        run_selection()
+    nvidia.close.assert_called_once()
+
+
+def test_nvidia_bad_json_after_repair(nvidia):
+    response = nvidia.getresponse.return_value
+    response.status = 200
+    response.read.return_value = b'{"choices":[{"finish_reason":"stop","message":{"content":"invalid"}}]}'
+    with pytest.raises(curation_model.Unavailable):
+        run_selection()
+    assert nvidia.request.call_count == 2

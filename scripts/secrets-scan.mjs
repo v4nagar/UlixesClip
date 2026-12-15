@@ -14,6 +14,7 @@ const PATTERNS = [
   ["Google access token", /\bya29\.[0-9A-Za-z_-]{20,}/g],
   ["Google refresh token", /\b1\/\/0[0-9A-Za-z_-]{30,}/g],
   ["Google API key", /\bAIza[0-9A-Za-z_-]{35}\b/g],
+  ["NVIDIA API key", /\bnvapi-[0-9A-Za-z_-]{20,}/g],
   ["Anthropic API key", /\bsk-ant-[0-9A-Za-z_-]{20,}/g],
   ["AWS access key id", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g],
   ["GitHub token", /\bgh[pousr]_[0-9A-Za-z]{36,}\b/g],
@@ -22,7 +23,7 @@ const PATTERNS = [
   ["UlixesClip API key", /\bulx_[a-z0-9]{12}_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/g],
   ["Private key", /-----BEGIN (?:RSA |EC |OPENSSH |DSA |)PRIVATE KEY-----/g],
 ];
-const ENV_SECRET = /^\s*(AUTH_SECRET|TOKEN_ENCRYPTION_KEY|STRIPE_SECRET_KEY|STRIPE_WEBHOOK_SECRET|GOOGLE_CLIENT_SECRET|ANTHROPIC_API_KEY|METRICS_TOKEN|DEV_PG_PASSWORD|S3_SECRET_ACCESS_KEY)\s*=\s*(\S+)/;
+const ENV_SECRET = /^\s*(AUTH_SECRET|TOKEN_ENCRYPTION_KEY|STRIPE_SECRET_KEY|STRIPE_WEBHOOK_SECRET|GOOGLE_CLIENT_SECRET|NVIDIA_API_KEY|ANTHROPIC_API_KEY|METRICS_TOKEN|DEV_PG_PASSWORD|S3_SECRET_ACCESS_KEY)\s*=\s*(\S+)/;
 const ALLOWED_TOKEN = /fake|example|dummy|placeholder|change-me|dev[-_]only/i;
 
 const files = execFileSync("git", ["ls-files", "-co", "--exclude-standard", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);

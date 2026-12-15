@@ -11,6 +11,12 @@ from ulixes_media.jobs import connect
 
 load_dotenv()
 
+# Integration tests use local rules even when the developer enables remote curation.
+# Provider tests opt in with mocked clients and test credentials.
+os.environ["CURATION_MODE"] = "baseline"
+os.environ.pop("NVIDIA_API_KEY", None)
+os.environ.pop("ANTHROPIC_API_KEY", None)
+
 
 def _ff():
     return _tool("FFMPEG_PATH", "ffmpeg"), _tool("FFPROBE_PATH", "ffprobe")
