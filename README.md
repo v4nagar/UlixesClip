@@ -52,6 +52,19 @@ To animate a video or image layer, select its row and choose **◇ Add key** or 
 
 Select a main clip to open its tools. **Trim** can remove footage to either side of the playhead. **Picture** adjusts color, rotation, mirroring and the canvas background. **Motion** interpolates zoom and position between the start and end frames. **Text** sets the title font, background and timing. **Overlay** attaches an image to that main clip. **Audio** controls the clip’s volume, mute and fades independently of the soundtrack.
 
+### Advanced editing in Studio
+
+- In **Trim**, set Speed and Ramp to for a linear change in playback speed. Split a ramp to edit its two parts separately. Reverse plays the picture backward without clip sound. Use **F** to insert a two-second freeze. Detach audio before applying a ramp or reversing if you need the original forward sound.
+- In **Text**, choose Punch, Editorial, Terminal or Cinema and edit the title. **Add adjustment layer** puts a timed color preset over the main track, including its transitions. Independent overlays retain their colors.
+- For a green screen, add the background as a main clip and the foreground as a video or image layer. Select the foreground, choose **Green screen**, and tune the key color, tolerance and softness. The same inspector offers ellipse, diamond and inset masks.
+- To track a moving feature, center a layer on a high-contrast detail and choose **Track motion forward**. Studio matches nearby patches at 10 samples per second, up to five seconds or the next transition or layer end. Review the generated position keys. Fast movement, occlusion and scene changes can cause drift. Undo restores replaced keys.
+
+### Studio audio
+
+Import one or more audio files, insert a synthesized effect or record a voiceover at the playhead. Allow microphone access on localhost or HTTPS. Press Play to follow the video while recording, then **Stop & add voiceover**. Tracks can overlap, extend the edit, split, trim, move and mute independently.
+
+The clip and layer audio controls include EQ presets. **Enhance voice** applies the voice clarity EQ and a noise gate to reduce background sound in pauses. Music ducking uses measured peaks from audible clips and enabled tracks, so loud non-speech sounds may also trigger it. Inserted effects are excluded by default. Keep the combined volume below clipping.
+
 Studio stores one draft per account and workspace in this browser's IndexedDB. Wait for **Saved in this browser** before closing the tab. Clearing site data removes the draft. **New edit** replaces it. Export downloads an MP4 directly to the device and does not add a server export. Use Chrome or Edge on localhost or HTTPS with H.264 encoding support. Long projects can exceed browser memory or storage limits.
 
 ## Layout

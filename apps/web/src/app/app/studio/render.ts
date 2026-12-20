@@ -1,6 +1,7 @@
+import { adjustPicture, matte } from "./compositing";
 import { compositor, type ClipFrame } from "./transitions";
 import { animatedPose } from "./layerMotion";
-import { eqChain, musicGain, type EqPreset } from "./audio";
+import { gate, warmAudio, eqChain, musicGain, type EqPreset } from "./audio";
 import { drawProgress } from "./graphics";
 import {
   ALL_FORMATS,
@@ -18,6 +19,8 @@ import {
   type InputAudioTrack,
 } from "mediabunny";
 import {
+  sourceTime,
+  timelineTime,
   layout,
   spanGain,
   duration,
@@ -43,6 +46,7 @@ async function mix(
   gain: number | ((time: number) => number),
   signal: AbortSignal,
   eq?: EqPreset,
+  ramp?: { shot: Shot; local: number; origin: number },
 ) {
   const sink = new AudioBufferSink(track);
   const bus = ctx.createGain();
@@ -54,15 +58,24 @@ async function mix(
     bus.gain.setValueCurveAtTime(curve, 0, length);
   }
   bus.connect(ctx.destination);
-  for await (const { timestamp, buffer } of sink.buffers(start, start + length * speed)) {
+  const stop = ramp ? ramp.origin + sourceTime(ramp.shot, ramp.local + length) : start + length * speed;
+  for await (const { timestamp, buffer } of sink.buffers(start, stop)) {
     signal.throwIfAborted();
     const skip = Math.max(0, start - timestamp);
     if (skip >= buffer.duration) continue;
     const node = ctx.createBufferSource();
     node.buffer = buffer;
-    node.playbackRate.value = speed;
+    // Match packet boundaries to the inverse ramp. Interpolate within each short packet.
+    const at = (stamp: number) =>
+      ramp ? timelineTime(ramp.shot, stamp - ramp.origin) - ramp.local : (stamp - start) / speed;
+    const from = Math.max(start, timestamp),
+      until = Math.min(stop, timestamp + buffer.duration);
+    const when = Math.max(0, at(from)),
+      seconds = at(until) - when;
+    if (seconds <= 0) continue;
+    node.playbackRate.value = (until - from) / seconds;
     node.connect(entry);
-    node.start(Math.max(0, (timestamp - start) / speed), skip);
+    node.start(when, skip, until - from);
   }
 }
 
@@ -97,6 +110,7 @@ export async function render(d: Draft, resolution: Resolution, signal: AbortSign
   const length = projectLength(d);
   const opened = new Map<string, Awaited<ReturnType<typeof openMedia>>>();
   const base = layout(d.clips);
+  const buffer = document.createElement("canvas");
   const composite = compositor(canvas);
   const layers = d.layers ?? [];
   // Bound each block by the next edit so its set of audio and video sources stays constant.
@@ -113,6 +127,7 @@ export async function render(d: Draft, resolution: Resolution, signal: AbortSign
     const song = await music?.getPrimaryAudioTrack();
     if (music && !song) throw Error("No audio track in the music file.");
     const musicStart = (await song?.getFirstTimestamp()) ?? 0;
+    await warmAudio(d);
     await output.start();
     for (let k = 1; k < cuts.length; k++) {
       const begin = cuts[k - 1],
@@ -139,8 +154,15 @@ export async function render(d: Draft, resolution: Resolution, signal: AbortSign
         const readers = sources.map(({ item, at, span }) => {
           const media = opened.get(item.id)!;
           const times = Array.from({ length: last - first }, (_, n) => Math.max(0, (first + n) / fps - at));
-          const stamps = times.map((t) => media.origin + item.start + t * item.speed);
-          return { item, span, media, times, stamps, iter: media.sink?.canvasesAtTimestamps(stamps) };
+          const stamps = times.map((t) => media.origin + Math.min(item.end - 0.00001, sourceTime(item, t)));
+          return {
+            item,
+            span,
+            media,
+            times,
+            stamps,
+            iter: media.sink?.canvasesAtTimestamps(stamps.map((t) => Math.max(t, media.firstFrame))),
+          };
         });
         try {
           for (const { item, span, media, times, stamps } of readers) {
@@ -151,13 +173,22 @@ export async function render(d: Draft, resolution: Resolution, signal: AbortSign
                 stamps[0],
                 ctx.length / hz,
                 item.speed,
-                "at" in item ? item.volume : (t) => spanGain(span!, times[0] + t),
+                (t) => gate(item, times[0] + t) * ("at" in item ? item.volume : spanGain(span!, times[0] + t)),
                 signal,
-                "at" in item ? undefined : item.eq,
+                item.eq,
+                span?.shot.endSpeed ? { shot: span.shot, local: times[0], origin: media.origin } : undefined,
               );
           }
           if (song)
-            await mix(ctx, song, musicStart + first / fps, ctx.length / hz, 1, (t) => musicGain(d, first / fps + t), signal);
+            await mix(
+              ctx,
+              song,
+              musicStart + first / fps,
+              ctx.length / hz,
+              1,
+              (t) => musicGain(d, first / fps + t),
+              signal,
+            );
           await audio.add(await ctx.startRendering());
           const g = canvas.getContext("2d")!;
           for (let frame = first; frame < last; frame++) {
@@ -169,8 +200,9 @@ export async function render(d: Draft, resolution: Resolution, signal: AbortSign
               if (source) frames.push({ span, source, overlay: media.overlay });
             }
             composite(frames, frame / fps);
+            adjustPicture(canvas, d, frame / fps);
             for (const { item, media, iter } of readers) {
-              if ("at" in item) {
+              if ("at" in item && !item.audioOnly && !item.adjustment) {
                 const src = media.image || (await iter?.next())?.value?.canvas;
                 if (!src) continue;
                 const pose = animatedPose(item, frame / fps, canvas.width, canvas.height);
@@ -180,7 +212,13 @@ export async function render(d: Draft, resolution: Resolution, signal: AbortSign
                 g.translate(r.left + r.width / 2, r.top + r.height / 2);
                 g.rotate((pose.rotation * Math.PI) / 180);
                 g.imageSmoothingQuality = "high";
-                g.drawImage(src, -r.width / 2, -r.height / 2, r.width, r.height);
+                g.drawImage(
+                  item.mask || item.chroma ? matte(buffer, src, item) : src,
+                  -r.width / 2,
+                  -r.height / 2,
+                  r.width,
+                  r.height,
+                );
                 g.restore();
               }
             }
@@ -206,6 +244,8 @@ export async function render(d: Draft, resolution: Resolution, signal: AbortSign
 }
 
 async function openMedia(item: Shot | MediaLayer) {
+  if ("adjustment" in item && item.adjustment)
+    return { firstFrame: 0, origin: 0, close() {}, image: undefined, sink: null, sound: null, overlay: undefined };
   const source = item.image ? null : input(item.file);
   let image: ImageBitmap | undefined, overlay: ImageBitmap | undefined;
   function close() {
@@ -216,11 +256,23 @@ async function openMedia(item: Shot | MediaLayer) {
   try {
     if ("overlay" in item && item.overlay) overlay = await createImageBitmap(item.overlay.file);
     if (item.image) image = await createImageBitmap(item.file);
-    const track = await source?.getPrimaryVideoTrack();
-    if (!track && !image) throw Error("Cannot decode " + item.file.name);
-    const sound = item.volume && !item.muted ? await source?.getPrimaryAudioTrack() : null;
+    const track = "audioOnly" in item && item.audioOnly ? null : await source?.getPrimaryVideoTrack();
+    if (!track && !image && !("audioOnly" in item && item.audioOnly)) throw Error("Cannot decode " + item.file.name);
+    const sound =
+      item.volume && !item.muted && !("reverse" in item && item.reverse) ? await source?.getPrimaryAudioTrack() : null;
+    if ("audioOnly" in item && item.audioOnly && item.volume && !item.muted && !sound)
+      throw Error("No sound in " + item.file.name);
     const origin = (await source?.getFirstTimestamp()) ?? 0;
-    return { image, overlay, sound, origin, sink: track ? new CanvasSink(track, { poolSize: 2 }) : null, close };
+    const firstFrame = (await track?.getFirstTimestamp()) ?? origin;
+    return {
+      firstFrame,
+      image,
+      overlay,
+      sound,
+      origin,
+      sink: track ? new CanvasSink(track, { poolSize: 2 }) : null,
+      close,
+    };
   } catch (e) {
     close();
     throw e;

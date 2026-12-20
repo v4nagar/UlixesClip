@@ -15,6 +15,9 @@ export function exportSettings(ratio: keyof typeof ratios, resolution: Resolutio
 export type TransitionKind = "fade" | "slide" | "zoom" | "blur";
 export type Transition = { to: string; kind: TransitionKind; seconds: number };
 export type Shot = Grade & {
+  endSpeed?: number;
+  reverse?: boolean;
+  noiseGate?: number;
   transition?: Transition;
   eq?: EqPreset;
   outline?: number;
@@ -59,9 +62,16 @@ export type Shot = Grade & {
   fade: number;
 };
 export type MediaLayer = {
+  audioOnly?: boolean;
+  eq?: EqPreset;
+  noiseGate?: number;
+  duckMusic?: boolean;
+  adjustment?: string;
+  mask?: "ellipse" | "diamond" | "inset";
+  chroma?: { color: string; tolerance: number; softness: number };
   graphic?: Graphic;
- enter?: import("./layerMotion").Motion;
- exit?: import("./layerMotion").Motion;
+  enter?: import("./layerMotion").Motion;
+  exit?: import("./layerMotion").Motion;
   rotation?: number;
   keys?: import("./keyframes").Keyframe[];
   id: string;
@@ -95,6 +105,9 @@ export type Draft = {
 };
 export const empty: Draft = { name: "Untitled edit", ratio: "9:16", clips: [], level: 0.25 };
 export const looks: Record<string, string> = {
+  "Silver screen": "grayscale(1) contrast(1.25) brightness(1.06)",
+  "Desert dusk": "sepia(.42) contrast(1.16) saturate(1.35)",
+  "Cold steel": "sepia(.32) hue-rotate(155deg) saturate(.88) contrast(1.2)",
   Original: "none",
   Mono: "grayscale(1)",
   Warm: "sepia(.38) saturate(1.2)",
@@ -108,7 +121,21 @@ export const looks: Record<string, string> = {
   Matte: "contrast(.82) brightness(1.08) saturate(.85)",
   Golden: "sepia(.25) saturate(1.35) brightness(1.04)",
 };
-export const duration = (c: Pick<Shot, "end" | "start" | "speed">) => (c.end - c.start) / c.speed;
+type Timing = Pick<Shot, "end" | "start" | "speed" | "endSpeed" | "reverse">;
+export const duration = (c: Timing) => (2 * (c.end - c.start)) / (c.speed + (c.endSpeed ?? c.speed));
+export function rateAt(c: Timing, t: number) {
+  return c.speed + ((c.endSpeed ?? c.speed) - c.speed) * Math.max(0, Math.min(1, t / duration(c)));
+}
+// Integrate the linear rate curve in timeline seconds.
+export function sourceTime(c: Timing, t: number) {
+  const distance = (Math.min(duration(c), Math.max(0, t)) * (c.speed + rateAt(c, t))) / 2;
+  return c.reverse ? c.end - distance : c.start + distance;
+}
+export function timelineTime(c: Timing, source: number) {
+  const distance = Math.max(0, Math.min(c.end - c.start, c.reverse ? c.end - source : source - c.start));
+  const acceleration = ((c.endSpeed ?? c.speed) - c.speed) / duration(c);
+  return (2 * distance) / (c.speed + Math.sqrt(Math.max(0, c.speed ** 2 + 2 * acceleration * distance)));
+}
 export const projectLength = (d: Draft) =>
   (d.layers ?? []).reduce((end, l) => Math.max(end, l.at + duration(l)), total(d.clips));
 export const activeAt = (l: MediaLayer, t: number) => t >= l.at && t < l.at + duration(l);
@@ -147,7 +174,7 @@ export function adjustLayer(l: MediaLayer, mode: "move" | "left" | "right", delt
   return { ...l, at: l.at + shift, start: l.start + shift * l.speed };
 }
 export function clipGain(c: Shot, t: number) {
-  if (c.muted) return 0;
+  if (c.muted || c.reverse) return 0;
   return (
     c.volume * Math.max(0, Math.min(1, c.fadeIn ? t / c.fadeIn : 1, c.fadeOut ? (duration(c) - t) / c.fadeOut : 1))
   );
@@ -158,7 +185,7 @@ export function framing(c: Shot, t: number) {
   return { x: value("x"), y: value("y"), zoom: value("zoom") };
 }
 export function titleVisible(c: Shot, t: number) {
-  const source = c.start + t * c.speed;
+  const source = sourceTime(c, t);
   return !!c.title && source >= (c.titleFrom ?? 0) && source < (c.titleUntil ?? Infinity);
 }
 export function pictureScale(c: Shot, w: number, h: number, sw: number, sh: number) {
@@ -202,12 +229,27 @@ export function locate(clips: Shot[], time: number) {
   return { i: 0, offset: 0, local: 0 };
 }
 export function split(c: Shot, local: number) {
-  const cut = c.start + local * c.speed;
+  const cut = sourceTime(c, local);
+  const midSpeed = c.endSpeed ? rateAt(c, local) : undefined;
   if (cut - c.start < 0.1 || c.end - cut < 0.1) return null;
   const mid = c.motion ? framing(c, local) : undefined;
   return [
-    { ...c, end: cut, motion: mid, fadeOut: 0, transition: undefined },
-    { ...c, ...mid, start: cut, id: crypto.randomUUID(), fadeIn: 0 },
+    {
+      ...c,
+      ...(c.reverse ? { start: cut } : { end: cut }),
+      endSpeed: midSpeed,
+      motion: mid,
+      fadeOut: 0,
+      transition: undefined,
+    },
+    {
+      ...c,
+      ...mid,
+      ...(c.reverse ? { end: cut } : { start: cut }),
+      speed: midSpeed ?? c.speed,
+      id: crypto.randomUUID(),
+      fadeIn: 0,
+    },
   ];
 }
 export function clock(t: number) {
@@ -340,7 +382,7 @@ export function paint(
     return;
   }
   const font = Math.round((Math.min(w, h) * c.size) / 100);
-  const shownFrom = Math.max(0, ((c.titleFrom ?? c.start) - c.start) / c.speed);
+  const shownFrom = timelineTime(c, c.reverse ? (c.titleUntil ?? c.end) : (c.titleFrom ?? c.start));
   const reveal = titleReveal(c.titleAnim, t - shownFrom, c.title);
   ctx.font = "800 " + font + "px " + (c.font ?? "Arial, sans-serif");
   ctx.textAlign = "center";

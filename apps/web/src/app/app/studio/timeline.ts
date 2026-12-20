@@ -18,7 +18,7 @@ export const styleGroups = {
     "background",
   ],
   text: ["color", "size", "position", "font", "titleBox", "outline", "outlineColor", "shadow", "titleAnim"],
-  audio: ["volume", "eq", "fadeIn", "fadeOut"],
+  audio: ["volume", "eq","noiseGate", "fadeIn", "fadeOut"],
 } as const satisfies Record<string, readonly (keyof Shot)[]>;
 export type Style = Partial<Shot>;
 export function pickStyle(c: Shot, groups: (keyof typeof styleGroups)[] = ["color", "text", "audio"]): Style {

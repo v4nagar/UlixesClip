@@ -1,3 +1,9 @@
+import { route } from "./Monitor";
+import { gate } from "./audio";
+import { Wave } from "./Wave";
+import { ChannelTools } from "./AudioTracks";
+import { matte } from "./compositing";
+import { looks } from "./sequence";
 import { AnimationControls, AnimationLane } from "./LayerAnimations";
 import { animatedPose } from "./layerMotion";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
@@ -18,6 +24,7 @@ import { clock, adjustLayer, duration, layerRect, ratios, type MediaLayer, type 
 import { fonts, graphicName, restyle, type Graphic } from "./graphics";
 
 export type LayerActions = {
+  track: (l: MediaLayer) => void;
   drag: (initial: MediaLayer, mode: "move" | "left" | "right", delta: number, tolerance: number) => MediaLayer;
   preview: (start: number, end: number) => void;
   select: (id: string, at?: number) => void;
@@ -64,6 +71,37 @@ export function PreviewLayer({
 }) {
   const [src, setSrc] = useState("");
   const video = useRef<HTMLVideoElement>(null);
+  const image = useRef<HTMLImageElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const sound = useRef<ReturnType<typeof route>>(null);
+  const keyed = !!(l.mask || l.chroma);
+  useEffect(() => {
+    if (!src || !video.current) return;
+    sound.current = route(video.current);
+    return () => {
+      sound.current?.close();
+      sound.current = null;
+    };
+  }, [src]);
+  useEffect(() => {
+    const target = canvas.current,
+      el = image.current ?? video.current;
+    if (!target || !el || !src) return;
+    function redraw() {
+      if (!target || !el) return;
+      if (el instanceof HTMLVideoElement ? el.readyState >= 2 : el.complete && el.naturalWidth)
+        matte(target, el, l, 1080);
+    }
+    redraw();
+    el.addEventListener("load", redraw);
+    el.addEventListener("seeked", redraw);
+    el.addEventListener("loadeddata", redraw);
+    return () => {
+      el.removeEventListener("load", redraw);
+      el.removeEventListener("seeked", redraw);
+      el.removeEventListener("loadeddata", redraw);
+    };
+  }, [src, l, time]);
   const drag = useRef<Drag | null>(null);
   const [w, h] = ratios[ratio];
   const pose = animatedPose(l, time, w, h);
@@ -78,7 +116,9 @@ export function PreviewLayer({
     const v = video.current;
     if (!v || !src) return;
     v.playbackRate = l.speed;
-    v.volume = l.volume;
+    const level = l.volume * gate(l, time - l.at);
+    sound.current?.set(level, l.eq, playing);
+    v.volume = sound.current ? 1 : Math.min(1, level);
     v.muted = l.muted;
     v.preservesPitch = false;
     if (!playing || Math.abs(v.currentTime - t) > 0.1) v.currentTime = Math.max(0, t);
@@ -97,6 +137,7 @@ export function PreviewLayer({
   return (
     <div
       className="floating-media"
+      hidden={l.audioOnly}
       data-selected={selected}
       style={{
         transform: "rotate(" + pose.rotation + "deg)",
@@ -168,17 +209,24 @@ export function PreviewLayer({
       )}
       {src &&
         (l.image ? (
-          <img alt={l.file.name} src={src} draggable={false} style={{ opacity: pose.opacity }} />
+          <img
+            ref={image}
+            alt={l.file.name}
+            src={src}
+            draggable={false}
+            style={{ opacity: pose.opacity, display: keyed ? "none" : undefined }}
+          />
         ) : (
           <video
             ref={video}
             src={src}
             playsInline
             preload="auto"
-            style={{ opacity: pose.opacity }}
+            style={{ opacity: pose.opacity, display: keyed ? "none" : undefined }}
             onError={() => actions.fail("Cannot preview " + l.file.name)}
           />
         ))}
+      {keyed && <canvas ref={canvas} style={{ opacity: pose.opacity, pointerEvents: "none" }} />}
     </div>
   );
 }
@@ -214,9 +262,12 @@ export function LayerRow({
         }}
       >
         <button
-          className={"layer-item " + (l.image ? "photo" : "movie")}
+          className={
+            "layer-item " +
+            (l.audioOnly ? "audio-track" : l.adjustment ? "adjustment-track" : l.image ? "photo" : "movie")
+          }
           aria-pressed={selected}
-          title={l.file.name}
+          title={l.adjustment ? "Adjustment · " + l.adjustment : l.file.name}
           style={{
             left: (l.at / len) * 100 + "%",
             width: (duration(l) / len) * 100 + "%",
@@ -251,7 +302,9 @@ export function LayerRow({
             const delta = ((e.clientX - d.x) * d.span) / d.w;
             if (d.mode === "move") setLift(e.clientY - d.y);
             if (!delta && l.at === d.initial.at && l.start === d.initial.start && l.end === d.initial.end) return;
-            const next = e.altKey ? adjustLayer(d.initial, d.mode, delta) : actions.drag(d.initial, d.mode, delta, (10 * d.span) / d.w);
+            const next = e.altKey
+              ? adjustLayer(d.initial, d.mode, delta)
+              : actions.drag(d.initial, d.mode, delta, (10 * d.span) / d.w);
             actions.update(next, d.mode === "right" ? next.at + duration(next) - 0.001 : next.at, d.key);
           }}
           onPointerUp={(e) => {
@@ -274,9 +327,10 @@ export function LayerRow({
           }}
         >
           <i data-edge="left" title="Trim start" />
-          <img draggable={false} src={l.thumb} alt="" />
+          {l.audioOnly ? <Wave c={l} /> : l.adjustment ? null : <img draggable={false} src={l.thumb} alt="" />}
           <span>
-            {index + 1} · {l.file.name} · {duration(l).toFixed(2)}s{l.muted && !l.image ? " · Muted" : ""}
+            {index + 1} · {l.adjustment ? "Adjustment · " + l.adjustment : l.file.name} · {duration(l).toFixed(2)}s
+            {l.muted && !l.image ? " · Muted" : ""}
           </span>
           <i data-edge="right" title="Trim end" />
         </button>
@@ -417,78 +471,157 @@ export function LayerInspector({
   return (
     <>
       <h2>
-        {l.graphic ? (l.graphic.kind === "text" ? "Text" : "Shape") : l.image ? "Image" : "Video"} layer {index + 1}
+        {l.adjustment
+          ? "Adjustment"
+          : l.audioOnly
+            ? "Audio"
+            : l.graphic
+              ? l.graphic.kind === "text"
+                ? "Text"
+                : "Shape"
+              : l.image
+                ? "Image"
+                : "Video"}{" "}
+        layer {index + 1}
       </h2>
-      <small>{l.graphic ? graphicName(l.graphic) : l.file.name}</small>
-      {l.graphic && <GraphicEditor l={l} actions={actions} />}
-      <AnimationControls l={l} actions={actions} />
-      <div className="key-tools">
-        <div className="key-nav">
-          <button
-            aria-label="Previous keyframe"
-            disabled={!before}
-            onClick={() => before && actions.select(l.id, keyTime(l, before))}
-          >
-            ‹
-          </button>
-          <button
-            className="key-toggle"
-            aria-pressed={!!current}
-            title="Toggle keyframe (K)"
-            onClick={() => actions.update(toggleKey(l, t), t)}
-          >
-            {current ? "◆ Remove key" : "◇ Add key"}
-          </button>
-          <button
-            aria-label="Next keyframe"
-            disabled={!after}
-            onClick={() => after && actions.select(l.id, keyTime(l, after))}
-          >
-            ›
-          </button>
-        </div>
-        <small>
-          {keys.length
-            ? keys.length + " keyframe" + (keys.length === 1 ? "" : "s") + " · " + clock(t)
-            : "Add a key, move the playhead, then adjust the layer."}
-        </small>
-        {!!l.keys?.length && (
+      {l.adjustment && (
+        <>
           <label>
-            Ease to next key
-            <select
-              disabled={!current}
-              value={current?.ease ?? before?.ease ?? "linear"}
-              onChange={(e) =>
-                actions.update(
-                  {
-                    ...l,
-                    keys: l.keys!.map((k) => (k === current ? { ...k, ease: e.target.value as Keyframe["ease"] } : k)),
-                  },
-                  t,
-                )
-              }
-            >
-              {Object.entries(easing).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
+            Color preset
+            <select value={l.adjustment} onChange={(e) => patch({ adjustment: e.target.value })}>
+              {Object.keys(looks).map((k) => (
+                <option key={k}>{k}</option>
               ))}
             </select>
           </label>
-        )}
-        {!!l.keys?.length && <small>Changes at the playhead add or update a key automatically.</small>}
-      </div>
-      {slider("x", "Horizontal", -1, 2)}
-      {slider("y", "Vertical", -1, 2)}
-      {slider("scale", "Layer size", 0.05, 3)}
-      {slider("rotation", "Rotation", -720, 720)}
-      {slider("opacity", "Layer opacity")}
-      <div className="pair">
-        <button onClick={() => transform({ scale: 1, x: 0.5, y: 0.5 })}>Fit frame</button>
-        <button onClick={() => transform({ scale: 0.32, x: 0.8, y: 0.2 })}>Corner</button>
-      </div>
-      {!!l.keys?.length && (
-        <button onClick={() => actions.update({ ...l, ...pose, keys: undefined }, t)}>Clear keyframes</button>
+          <small>Grades the main track across cuts. Overlay layers keep their colors.</small>
+        </>
+      )}
+      {!l.adjustment && <small>{l.graphic ? graphicName(l.graphic) : l.file.name}</small>}
+      {!l.adjustment && !l.audioOnly && (
+        <>
+          {l.graphic && <GraphicEditor l={l} actions={actions} />}
+          <AnimationControls l={l} actions={actions} />
+          <div className="key-tools">
+            <div className="key-nav">
+              <button
+                aria-label="Previous keyframe"
+                disabled={!before}
+                onClick={() => before && actions.select(l.id, keyTime(l, before))}
+              >
+                ‹
+              </button>
+              <button
+                className="key-toggle"
+                aria-pressed={!!current}
+                title="Toggle keyframe (K)"
+                onClick={() => actions.update(toggleKey(l, t), t)}
+              >
+                {current ? "◆ Remove key" : "◇ Add key"}
+              </button>
+              <button
+                aria-label="Next keyframe"
+                disabled={!after}
+                onClick={() => after && actions.select(l.id, keyTime(l, after))}
+              >
+                ›
+              </button>
+            </div>
+            <small>
+              {keys.length
+                ? keys.length + " keyframe" + (keys.length === 1 ? "" : "s") + " · " + clock(t)
+                : "Add a key, move the playhead, then adjust the layer."}
+            </small>
+            {!!l.keys?.length && (
+              <label>
+                Ease to next key
+                <select
+                  disabled={!current}
+                  value={current?.ease ?? before?.ease ?? "linear"}
+                  onChange={(e) =>
+                    actions.update(
+                      {
+                        ...l,
+                        keys: l.keys!.map((k) =>
+                          k === current ? { ...k, ease: e.target.value as Keyframe["ease"] } : k,
+                        ),
+                      },
+                      t,
+                    )
+                  }
+                >
+                  {Object.entries(easing).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {!!l.keys?.length && <small>Changes at the playhead add or update a key automatically.</small>}
+          </div>
+          {slider("x", "Horizontal", -1, 2)}
+          {slider("y", "Vertical", -1, 2)}
+          {slider("scale", "Layer size", 0.05, 3)}
+          {slider("rotation", "Rotation", -720, 720)}
+          {slider("opacity", "Layer opacity")}
+          <div className="pair">
+            <button onClick={() => transform({ scale: 1, x: 0.5, y: 0.5 })}>Fit frame</button>
+            <button onClick={() => transform({ scale: 0.32, x: 0.8, y: 0.2 })}>Corner</button>
+          </div>
+          {!!l.keys?.length && (
+            <button onClick={() => actions.update({ ...l, ...pose, keys: undefined }, t)}>Clear keyframes</button>
+          )}
+          <h3>Mask &amp; chroma key</h3>
+          <label>
+            Mask
+            <select
+              value={l.mask ?? ""}
+              onChange={(e) => patch({ mask: (e.target.value as MediaLayer["mask"]) || undefined })}
+            >
+              <option value="">None</option>
+              <option value="ellipse">Ellipse</option>
+              <option value="diamond">Diamond</option>
+              <option value="inset">Inset rectangle</option>
+            </select>
+          </label>
+          <button
+            aria-pressed={!!l.chroma}
+            onClick={() => patch({ chroma: l.chroma ? undefined : { color: "#00ff00", tolerance: 125, softness: 45 } })}
+          >
+            {l.chroma ? "Remove chroma key" : "Green screen"}
+          </button>
+          {l.chroma && (
+            <>
+              <label>
+                Key color
+                <input
+                  type="color"
+                  value={l.chroma.color}
+                  onChange={(e) => patch({ chroma: { ...l.chroma!, color: e.target.value } })}
+                />
+              </label>
+              {(["tolerance", "softness"] as const).map((k) => (
+                <label key={k}>
+                  {k === "tolerance" ? "Tolerance" : "Softness"} · {l.chroma![k]}
+                  <input
+                    type="range"
+                    min="1"
+                    max={k === "tolerance" ? 360 : 150}
+                    value={l.chroma![k]}
+                    onChange={(e) => patch({ chroma: { ...l.chroma!, [k]: +e.target.value } })}
+                  />
+                </label>
+              ))}
+            </>
+          )}
+          <h3>Motion tracking</h3>
+          <small>
+            Center the layer on a distinct feature in the main video. Track up to 5 seconds from here, replacing keys in
+            that range.
+          </small>
+          <button onClick={() => actions.track(l)}>Track motion forward</button>
+        </>
       )}
       <h3>Timing &amp; order</h3>
 
@@ -523,6 +656,10 @@ export function LayerInspector({
           <h3>Layer audio</h3>
           <button onClick={() => patch({ muted: !l.muted })}>{l.muted ? "Unmute layer" : "Mute layer"}</button>
           {slider("volume", "Layer volume")}
+          <ChannelTools channel={l} patch={patch} />
+          <button aria-pressed={l.duckMusic !== false} onClick={() => patch({ duckMusic: l.duckMusic === false })}>
+            {l.duckMusic === false ? "Enable music ducking" : "Ducks music"}
+          </button>
         </>
       )}
     </>

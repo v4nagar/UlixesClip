@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef } from "react";
-import { layout, projectLength, ratios, spanGain, type Draft, type Shot } from "./sequence";
+import { sourceTime, rateAt, layout, projectLength, ratios, spanGain, type Draft, type Shot } from "./sequence";
 import { compositor, type ClipFrame } from "./transitions";
-import { EQ_SLOTS, musicGain, setEq, type EqPreset } from "./audio";
+import { gate, warmAudio, EQ_SLOTS, musicGain, setEq, type EqPreset } from "./audio";
+import { adjustPicture } from "./compositing";
 import { drawProgress } from "./graphics";
 
 let speakers: AudioContext | undefined;
 // Route a clip through EQ and a gain stage, so previews hear EQ and volume above 100%.
-function route(el: HTMLVideoElement) {
+export function route(el: HTMLVideoElement) {
   try {
     speakers ??= new AudioContext();
     const source = speakers.createMediaElementSource(el);
@@ -50,6 +51,7 @@ function prepare(shot: Shot, refresh: () => void, fail: (s: string) => void) {
   const media = {
     el,
     sound,
+    reverseFrame: undefined as HTMLCanvasElement | undefined,
     overlay: undefined as ImageBitmap | undefined,
     overlayFile: shot.overlay?.file,
     file: shot.file,
@@ -127,6 +129,7 @@ export function Monitor({ draft, time, playing, tick, fail, playbackId }: Props)
   }, [draft.music]);
   const pausedAt = playing ? null : time;
   useEffect(() => {
+    void warmAudio(draft);
     const composite = compositor(canvas.current!);
     const len = projectLength(draft);
     let position = latest.current.time,
@@ -137,7 +140,7 @@ export function Monitor({ draft, time, playing, tick, fail, playbackId }: Props)
     function sync(el: HTMLMediaElement, at: number, gain: number, speed: number, run: boolean) {
       el.volume = Math.min(1, gain);
       el.playbackRate = speed;
-      if (!el.seeking && Math.abs(el.currentTime - at) > (run ? 0.12 : 0.001)) el.currentTime = at;
+      if (!el.seeking && Math.abs(el.currentTime - at) > (run ? 0.08 : 0.001)) el.currentTime = at;
       if (run && el.paused && !el.ended)
         el.play().catch((e) => {
           if (e.name !== "AbortError" && el.src) latest.current.fail("Playback failed. Check the selected media.");
@@ -169,18 +172,40 @@ export function Monitor({ draft, time, playing, tick, fail, playbackId }: Props)
         const local = Math.max(0, t - span.at);
         if (el instanceof HTMLVideoElement) {
           if (el.readyState < 2) {
-            if (active) waiting = true;
+            if (active && playing && c.reverse && m.reverseFrame)
+              frames.push({ span, source: m.reverseFrame, overlay: m.overlay });
+            else if (active) waiting = true;
             continue;
           }
-          const gain = active ? spanGain(span, local) : 0;
+          // Seeking immediately lowers readyState. Hold the decoded frame while fetching the next one.
+          if (c.reverse && playing && active && !el.seeking) {
+            const still = (m.reverseFrame ??= document.createElement("canvas"));
+            if (still.width !== el.videoWidth || still.height !== el.videoHeight) {
+              still.width = el.videoWidth;
+              still.height = el.videoHeight;
+            }
+            still.getContext("2d")!.drawImage(el, 0, 0);
+          }
+          const gain = active ? spanGain(span, local) * gate(c, local) : 0;
           if (m.sound) m.sound.set(gain, c.eq, playing && active);
-          sync(el, Math.min(c.end - 0.0001, c.start + local * c.speed), m.sound ? 1 : gain, c.speed, playing && active);
+          sync(
+            el,
+            Math.min(c.end - 0.0001, sourceTime(c, local)),
+            m.sound ? 1 : gain,
+            rateAt(c, local),
+            playing && active && !c.reverse,
+          );
           if (el.seeking && active && !playing) waiting = true;
         } else if (!el.complete || !el.naturalWidth) {
           if (active) waiting = true;
           continue;
         }
-        if (active) frames.push({ span, source: el, overlay: m.overlay });
+        if (active)
+          frames.push({
+            span,
+            source: c.reverse && playing && m.reverseFrame ? m.reverseFrame : el,
+            overlay: m.overlay,
+          });
       }
       for (const [id, m] of cache.current)
         if (!keep.has(id)) {
@@ -194,6 +219,7 @@ export function Monitor({ draft, time, playing, tick, fail, playbackId }: Props)
       if (!waiting) {
         composite(frames, t);
         const c = canvas.current!;
+        adjustPicture(c, draft, t);
         drawProgress(c.getContext("2d")!, c.width, c.height, draft, t, len);
       }
       blocked = waiting;

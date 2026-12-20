@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSession } from "@/lib/session";
 import { api } from "@/lib/api";
 import {
+  sourceTime,
   activeAt,
   makeLayer,
   projectLength,
@@ -36,6 +37,7 @@ import { Effects, Layer, Movement, Picture, Sound, TextStyle } from "./Tools";
 import { Wave } from "./Wave";
 import { applyStyle, editPoints, grabFrame, nextPoint, pickStyle, snapLayer, toggleMarker, type Style } from "./timeline";
 import { graphicLayer, newShape, newText, stickers, type Graphic } from "./graphics";
+import { AudioTracks } from "./AudioTracks";
 import "./studio.css";
 
 export default function Studio() {
@@ -124,8 +126,22 @@ function Editor({ storageKey }: { storageKey: string }) {
   const viewTime = Math.min(time, Math.max(0, len - 0.00001));
   const canSplit = layer
     ? time - layer.at >= 0.1 && layer.at + duration(layer) - time >= 0.1
-    : !tail && c && local * c.speed >= 0.1 && (duration(c) - local) * c.speed >= 0.1;
+    : !tail && c && sourceTime(c, local) - c.start >= 0.1 && c.end - sourceTime(c, local) >= 0.1;
   const actions: LayerActions = {
+    async track(l) {
+      if (!spans[i]) return fail("Add a main video first.");
+      play(false);
+      setBusy(true);
+      try {
+        const { trackMotion } = await import("./tracking");
+        const next = await trackMotion(l, spans[i], draft.ratio, time);
+        if (current.current === draft) actions.update(next, time);
+      } catch (e) {
+        fail(String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
     drag(initial, mode, delta, tolerance) {
       return snapLayer(initial, mode, delta, snapping ? editPoints(draft, initial.id) : [], tolerance);
     },
@@ -214,7 +230,7 @@ function Editor({ storageKey }: { storageKey: string }) {
     play(false);
     setBusy(true);
     try {
-      const still = await inspect(await grabFrame(c.file, c.start + local * c.speed));
+      const still = await inspect(await grabFrame(c.file, sourceTime(c, local)));
       const style = pickStyle(c, ["color"]);
       const frame: Shot = {
         ...still,
@@ -244,16 +260,36 @@ function Editor({ storageKey }: { storageKey: string }) {
   function detachAudio() {
     if (!c || tail || c.image) return;
     const span = spans[i];
-    const sound: MediaLayer = { ...makeLayer(c, span.at), opacity: 0, scale: 0.08, x: 0.95, y: 0.95, muted: false };
+    const sound: MediaLayer = {
+      ...makeLayer(c, span.at),
+      audioOnly: true,
+      eq: c.eq,
+      noiseGate: c.noiseGate,
+      opacity: 0,
+      scale: 0.08,
+      x: 0.95,
+      y: 0.95,
+      muted: false,
+    };
     const copy = [...clips];
     copy[i] = { ...c, muted: true };
     setSelected(sound.id);
     change({ ...draft, clips: copy, layers: [...layers, sound] });
   }
-  async function addGraphic(g: Graphic) {
+  async function addGraphic(g: Graphic, adjustment?: string) {
     play(false);
     try {
-      const l = await graphicLayer(g, Math.min(time, Math.max(0, len - 0.5)), len ? Math.min(4, Math.max(1, len - time)) : 4);
+      const l = await graphicLayer(
+        g,
+        Math.min(time, Math.max(0, len - 0.5)),
+        len ? Math.min(4, Math.max(1, len - time)) : 4,
+      );
+      if (adjustment) {
+        l.graphic = undefined;
+        l.adjustment = adjustment;
+        l.at = time;
+        l.end = Math.max(0.1, baseLength - time);
+      }
       setSelected(l.id);
       change({ ...draft, layers: [...layers, l] }, l.at);
     } catch (e) {
@@ -477,7 +513,7 @@ function Editor({ storageKey }: { storageKey: string }) {
       const cmd = e.ctrlKey || e.metaKey;
       if (cmd && e.key.toLowerCase() === "z") undo(e.shiftKey);
       else if (e.code === "Space") toggle();
-      else if (layer && e.key.toLowerCase() === "k" && !cmd && !e.repeat) {
+      else if (layer && !layer.adjustment && !layer.audioOnly && e.key.toLowerCase() === "k" && !cmd && !e.repeat) {
         const at = editTime(layer, time);
         actions.update(toggleKey(layer, at), at);
       } else if ((layer || c) && e.key === "Delete") removeSelected();
@@ -549,7 +585,7 @@ function Editor({ storageKey }: { storageKey: string }) {
               value={draft.name}
               onChange={(e) => change({ ...draft, name: e.target.value }, time, "name")}
             />
-            <small>{busy ? "Importing…" : save}</small>
+            <small>{busy ? "Processing…" : save}</small>
           </div>
           <button disabled={!past.current.length} onClick={() => undo()}>
             ↶ Undo
@@ -628,6 +664,21 @@ function Editor({ storageKey }: { storageKey: string }) {
             <button className="add-layer" onClick={() => layerFiles.current?.click()}>
               ＋ Add video or image layer
             </button>
+            <button disabled={time >= baseLength} onClick={() => addGraphic(newShape("rect"), "Cold steel")}>
+              ＋ Adjustment layer
+            </button>
+            <AudioTracks
+              locked={busy || progress !== null}
+              time={time}
+              pause={() => play(false)}
+              fail={fail}
+              add={(tracks) => {
+                const base = current.current;
+                setSelected(tracks[0].id);
+                setCutId("");
+                change({ ...base, layers: [...(base.layers ?? []), ...tracks] }, tracks[0].at, "", base);
+              }}
+            />
             <h3>Soundtrack</h3>
             <input
               hidden
@@ -760,7 +811,7 @@ function Editor({ storageKey }: { storageKey: string }) {
                     playbackId={playbackId}
                   />
                   {layers
-                    .filter((l) => activeAt(l, viewTime))
+                    .filter((l) => !l.adjustment && activeAt(l, viewTime))
                     .map((l) => (
                       <PreviewLayer
                         key={l.id}
@@ -894,23 +945,61 @@ function Editor({ storageKey }: { storageKey: string }) {
                           <label>
                             Speed
                             <select value={c.speed} onChange={(e) => update({ speed: +e.target.value })}>
-                              {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4].map((n) => (
+                              {Array.from(new Set([0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, c.speed])).map((n) => (
                                 <option key={n} value={n}>
-                                  {n}×
+                                  {+n.toFixed(2)}×
                                 </option>
                               ))}
                             </select>
                           </label>
                         </div>
                         <div className="pair">
-                          <button disabled={!canSplit} onClick={() => update({ start: c.start + local * c.speed })}>
+                          {!c.image && (
+                            <>
+                              <label>
+                                Ramp to
+                                <select
+                                  value={c.endSpeed ?? ""}
+                                  onChange={(e) => update({ endSpeed: +e.target.value || undefined })}
+                                >
+                                  <option value="">Constant</option>
+                                  {Array.from(new Set([0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, c.endSpeed]))
+                                    .filter(Boolean)
+                                    .map((n) => (
+                                      <option key={n} value={n}>
+                                        {n?.toFixed(2)}×
+                                      </option>
+                                    ))}
+                                </select>
+                              </label>
+                              <button aria-pressed={!!c.reverse} onClick={() => update({ reverse: !c.reverse })}>
+                                {c.reverse ? "Reverse · silent" : "Reverse"}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                        <div className="pair">
+                          <button disabled={!canSplit} onClick={() => update({ ...split(c, local)![1], id: c.id })}>
                             Trim left
                           </button>
-                          <button disabled={!canSplit} onClick={() => update({ end: c.start + local * c.speed })}>
+                          <button
+                            disabled={!canSplit}
+                            onClick={() => update({ ...split(c, local)![0], transition: c.transition })}
+                          >
                             Trim right
                           </button>
                         </div>
-                        <button onClick={() => update({ start: 0, end: c.image ? 4 : c.length, speed: 1 })}>
+                        <button
+                          onClick={() =>
+                            update({
+                              start: 0,
+                              end: c.image ? 4 : c.length,
+                              reverse: false,
+                              endSpeed: undefined,
+                              speed: 1,
+                            })
+                          }
+                        >
                           Reset trim &amp; speed
                         </button>
                       </>
@@ -920,6 +1009,60 @@ function Editor({ storageKey }: { storageKey: string }) {
                     {tool === "Overlay" && <Layer c={c} update={update} />}
                     {tool === "Text" && (
                       <>
+                        <h3>Animated titles</h3>
+                        <div className="pair">
+                          {Object.entries({
+                            Punch: {
+                              titleAnim: "pop",
+                              font: "Impact, sans-serif",
+                              color: "#ffdb43",
+                              size: 10,
+                              position: 0.5,
+                              outline: 0.1,
+                              titleBox: false,
+                              shadow: true,
+                            },
+                            Editorial: {
+                              titleAnim: "rise",
+                              font: "Georgia, serif",
+                              color: "#ffffff",
+                              size: 6,
+                              position: 0.78,
+                              outline: 0,
+                              titleBox: true,
+                              shadow: false,
+                            },
+                            Terminal: {
+                              titleAnim: "type",
+                              font: "monospace",
+                              color: "#94ffbb",
+                              size: 5,
+                              position: 0.7,
+                              outline: 0,
+                              titleBox: true,
+                              shadow: false,
+                            },
+                            Cinema: {
+                              titleAnim: "fade",
+                              font: "Georgia, serif",
+                              color: "#fff6df",
+                              size: 7,
+                              position: 0.5,
+                              outline: 0,
+                              titleBox: false,
+                              shadow: true,
+                            },
+                          } as const).map(([name, style]) => (
+                            <button
+                              key={name}
+                              onClick={() =>
+                                update({ ...style, title: c.title || "Your title", outlineColor: "#14151c" })
+                              }
+                            >
+                              {name}
+                            </button>
+                          ))}
+                        </div>
                         <h3>Title overlay</h3>
                         <textarea
                           aria-label="Title overlay"

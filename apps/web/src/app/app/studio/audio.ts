@@ -1,4 +1,4 @@
-import { duration, layout, type Draft } from "./sequence";
+import { duration, layout, sourceTime, type Shot, type MediaLayer, type Draft } from "./sequence";
 
 export type EqPreset = "flat" | "voice" | "warm" | "bass" | "bright" | "clean" | "phone";
 type Band = { type: BiquadFilterType; frequency: number; gain?: number; Q?: number };
@@ -60,26 +60,61 @@ export function eqChain(ctx: BaseAudioContext, preset: EqPreset | undefined, out
 }
 
 const RAMP = 0.3;
-// 1 while any clip or layer with audible sound plays, easing to 0 over RAMP seconds around it.
+const measured = new WeakMap<File, Analysis | null>();
+type Channel = Shot | MediaLayer;
+export function warmAudio(d: Draft) {
+  return Promise.all(
+    [...d.clips, ...(d.layers ?? [])].filter((c) => !c.image && (d.duck || c.noiseGate)).map((c) => analyse(c.file)),
+  );
+}
+// Hold nearby peaks briefly to avoid pumping between syllables.
+export function activity(c: Channel, local: number, threshold: number, hold = 0.12) {
+  if (!measured.has(c.file)) return 1;
+  const a = measured.get(c.file);
+  if (!a) return 0;
+  const time = sourceTime(c, local);
+  let value = 0;
+  const window = hold * a.rate;
+  const index = time * a.rate;
+  for (
+    let i = Math.max(Math.floor(c.start * a.rate), Math.ceil(index - window));
+    i <= index + window && i < c.end * a.rate && i < a.peaks.length;
+    i++
+  ) {
+    const strength = Math.max(0, Math.min(1, (2 * a.peaks[i]) / threshold - 1));
+    value = Math.max(value, strength * Math.min(1, 2 * (1 - Math.abs(index - i) / window)));
+  }
+  return value;
+}
+export function gate(c: Channel, local: number) {
+  return c.noiseGate && measured.get(c.file) ? 0.08 + 0.92 * activity(c, local, c.noiseGate) : 1;
+}
 export function speechAt(d: Draft, t: number) {
   let level = 0;
   const near = (from: number, until: number) =>
     t >= from && t < until ? 1 : Math.max(0, 1 - Math.min(Math.abs(t - from), Math.abs(t - until)) / RAMP);
   for (const s of layout(d.clips))
-    if (!s.shot.image && !s.shot.muted && s.shot.volume > 0) level = Math.max(level, near(s.at, s.until));
+    if (!s.shot.image && !s.shot.reverse && !s.shot.muted && s.shot.volume > 0 && near(s.at, s.until))
+      level = Math.max(level, near(s.at, s.until) * activity(s.shot, t - s.at, 0.035, RAMP));
   for (const l of d.layers ?? [])
-    if (!l.image && !l.muted && l.volume > 0) level = Math.max(level, near(l.at, l.at + duration(l)));
+    if (!l.image && !l.muted && l.duckMusic !== false && l.volume > 0 && near(l.at, l.at + duration(l)))
+      level = Math.max(level, near(l.at, l.at + duration(l)) * activity(l, t - l.at, 0.035, RAMP));
   return level;
 }
 export const musicGain = (d: Draft, t: number) => d.level * (1 - (d.duck ?? 0) * speechAt(d, t));
 
-export type Analysis = { peaks: Float32Array; rate: number; peak: number };
+export type Analysis = { seconds: number; peaks: Float32Array; rate: number; peak: number };
 const cache = new WeakMap<File, Promise<Analysis | null>>();
 // Peak level per 1/RATE second, streamed so long files never sit in memory at once.
 export function analyse(file: File) {
   let job = cache.get(file);
   if (!job) {
-    job = run(file).catch(() => null);
+    job = run(file)
+      .catch(() => null)
+      .then((a) => {
+        measured.set(file, a);
+        return a;
+      });
     cache.set(file, job);
   }
   return job;
@@ -92,7 +127,8 @@ async function run(file: File): Promise<Analysis | null> {
     if (!track) return null;
     const rate = 25;
     const origin = (await input.getFirstTimestamp()) ?? 0;
-    const peaks = new Float32Array(Math.ceil((await track.computeDuration()) * rate) + 2);
+    const seconds = (await track.computeDuration()) - origin;
+    const peaks = new Float32Array(Math.ceil(seconds * rate) + 2);
     let peak = 0;
     for await (const { timestamp, buffer } of new AudioBufferSink(track).buffers()) {
       const per = buffer.sampleRate / rate;
@@ -106,7 +142,7 @@ async function run(file: File): Promise<Analysis | null> {
         }
       }
     }
-    return { peaks, rate, peak };
+    return { peaks, rate, peak, seconds };
   } finally {
     input.dispose();
   }

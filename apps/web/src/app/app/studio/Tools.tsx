@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
-import { duration, type Shot } from "./sequence";
-import { analyse, eqPresets, normalizeGain, type EqPreset } from "./audio";
+import { sourceTime, timelineTime, duration, type Shot } from "./sequence";
+import { ChannelTools } from "./AudioTracks";
+import { analyse, normalizeGain } from "./audio";
 import { fonts, titleAnimations, type TitleAnimation } from "./graphics";
 import { gradeKeys } from "./grade";
 
@@ -43,24 +44,21 @@ export function Sound({ c, update, detach }: Props & { detach: () => void }) {
       {range("Volume", c.volume, (volume) => update({ volume }), 2)}
       <div className="pair">
         <button onClick={normalize}>Normalize level</button>
-        <button onClick={detach} title="Move the sound to its own layer and mute this clip">
+        <button
+          disabled={!!c.reverse || !!c.endSpeed}
+          onClick={detach}
+          title="Move the sound to its own layer and mute this clip"
+        >
           Detach audio
         </button>
       </div>
       {status && <small role="status">{status}</small>}
-      <label>
-        Equalizer
-        <select value={c.eq ?? "flat"} onChange={(e) => update({ eq: e.target.value as EqPreset })}>
-          {Object.entries(eqPresets).map(([k, v]) => (
-            <option key={k} value={k}>
-              {v.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      <ChannelTools channel={c} patch={update} />
       {range("Audio fade in", c.fadeIn ?? 0, (fadeIn) => update({ fadeIn }), Math.min(duration(c), 10), 0, true)}
       {range("Audio fade out", c.fadeOut ?? 0, (fadeOut) => update({ fadeOut }), Math.min(duration(c), 10), 0, true)}
-      <button onClick={() => update({ volume: 1, muted: false, fadeIn: 0, fadeOut: 0, eq: undefined })}>
+      <button
+        onClick={() => update({ volume: 1, muted: false, fadeIn: 0, fadeOut: 0, eq: undefined, noiseGate: undefined })}
+      >
         Reset sound
       </button>
     </>
@@ -134,8 +132,8 @@ export function Movement({ c, update, seek }: Props & { seek: (t: number) => voi
 }
 export function TextStyle({ c, update }: Props) {
   const len = duration(c);
-  const start = Math.max(0, Math.min(len, ((c.titleFrom ?? c.start) - c.start) / c.speed));
-  const end = Math.max(0, Math.min(len, ((c.titleUntil ?? c.end) - c.start) / c.speed));
+  const start = timelineTime(c, c.reverse ? (c.titleUntil ?? c.end) : (c.titleFrom ?? c.start));
+  const end = timelineTime(c, c.reverse ? (c.titleFrom ?? c.start) : (c.titleUntil ?? c.end));
   return (
     <>
       <label>
@@ -150,10 +148,7 @@ export function TextStyle({ c, update }: Props) {
       </label>
       <label>
         Entrance
-        <select
-          value={c.titleAnim ?? "none"}
-          onChange={(e) => update({ titleAnim: e.target.value as TitleAnimation })}
-        >
+        <select value={c.titleAnim ?? "none"} onChange={(e) => update({ titleAnim: e.target.value as TitleAnimation })}>
           {Object.entries(titleAnimations).map(([k, v]) => (
             <option key={k} value={k}>
               {v}
@@ -182,7 +177,8 @@ export function TextStyle({ c, update }: Props) {
       {range(
         "Show from",
         start,
-        (n) => update({ titleFrom: c.start + Math.max(0, Math.min(end - 0.01, n)) * c.speed }),
+        (n) =>
+          update({ [c.reverse ? "titleUntil" : "titleFrom"]: sourceTime(c, Math.max(0, Math.min(end - 0.01, n))) }),
         len,
         0,
         true,
@@ -190,7 +186,8 @@ export function TextStyle({ c, update }: Props) {
       {range(
         "Hide at",
         end,
-        (n) => update({ titleUntil: c.start + Math.min(len, Math.max(start + 0.01, n)) * c.speed }),
+        (n) =>
+          update({ [c.reverse ? "titleFrom" : "titleUntil"]: sourceTime(c, Math.min(len, Math.max(start + 0.01, n))) }),
         len,
         0,
         true,

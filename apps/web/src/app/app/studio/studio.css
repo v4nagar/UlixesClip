@@ -496,6 +496,32 @@
   background: #3d548b;
   border: 2px solid transparent;
 }
+.studio .layer-item.audio-track {
+  background: #184744;
+  color: #dbfffa;
+}
+.studio .layer-item.adjustment-track {
+  background: #4c356a;
+  color: #f6edff;
+}
+.studio .audio-track span {
+  position: relative;
+  z-index: 1;
+  text-shadow: 0 1px 3px #000;
+}
+.studio-stop {
+  position: fixed;
+  z-index: 1000;
+  bottom: 20px;
+  right: 20px;
+  padding: 12px;
+  border-radius: 8px;
+}
+.studio-stop,
+.studio button.recording {
+  background: #9b203a;
+  color: white;
+}
 .studio .layer-item.photo {
   background: #705187;
 }
