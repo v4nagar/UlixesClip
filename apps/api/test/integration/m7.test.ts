@@ -302,6 +302,34 @@ describe("M7 YouTube connection (OAuth + PKCE, fake provider)", () => {
 });
 
 describe("M7 publishing state machine (fake provider)", () => {
+  it("publishes a validated Studio MP4 only after approval", async () => {
+    const owner = await signup("studio");
+    await connectYouTube(owner);
+    const account_id = (await owner.req("GET", "/v1/publishing")).json().accounts[0].id;
+    const objectKey = "orgs/" + owner.orgId + "/assets/studio/original.mp4";
+    const path = join(storageDir, "objects", ...objectKey.split("/"));
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, randomBytes(8000));
+    const [asset] = await sql`INSERT INTO assets (organization_id, created_by, state, original_filename, mime_type, size_bytes, object_key)
+      VALUES (${owner.orgId}, ${owner.userId}, 'VALIDATING', 'Short.mp4', 'video/mp4', 8000, ${objectKey}) RETURNING id`;
+    const body = { asset_id: asset!.id, account_id, title: "Edited short", privacy: "private" };
+    const create = () => owner.req("POST", "/v1/publish-tasks", body, { "idempotency-key": key() });
+    expect((await create()).statusCode).toBe(409);
+    await sql`UPDATE assets SET state = 'READY', duration_us = 8000000, sha256 = repeat('a', 64) WHERE id = ${asset!.id}`;
+    const draft = await create();
+    expect(draft.statusCode, draft.body).toBe(201);
+    const id = draft.json().id;
+    const url = "/v1/publish-tasks/" + id;
+    expect(await task(owner, id)).toMatchObject({ asset_id: asset!.id, clip_title: "Short.mp4", export_id: null });
+    expect((await owner.req("POST", url + "/schedule", { when: "now" })).statusCode).toBe(409);
+    await owner.req("POST", url + "/approve");
+    expect((await owner.req("POST", url + "/schedule", { when: "now" })).statusCode).toBe(200);
+    await drain(owner.orgId);
+    const post = await task(owner, id);
+    expect(post.state).toBe("PUBLISHED");
+    expect(google.videos.get(post.external_id)!.bytes).toBe(8000);
+  });
+
   it("draft → approved → scheduled → uploading → processing → published, with approval rights and DST validation", async () => {
     const owner = await signup("pub-owner");
     const editor = await signup("pub-editor");

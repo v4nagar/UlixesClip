@@ -138,7 +138,11 @@ export function TextStyle({ c, update }: Props) {
     <>
       <label>
         Typeface
-        <select value={c.font ?? "Arial, sans-serif"} onChange={(e) => update({ font: e.target.value })}>
+        <select
+          value={c.font ?? "Arial, sans-serif"}
+          onChange={(e) => update({ font: e.target.value, customFont: undefined })}
+        >
+          {c.customFont && <option value={c.font}>{c.customFont.name}</option>}
           {Object.entries(fonts).map(([label, value]) => (
             <option key={value} value={value}>
               {label}

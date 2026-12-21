@@ -1,7 +1,16 @@
 import { paint, type Span, type TransitionKind } from "./sequence";
 
 export type ClipFrame = { span: Span; source: Parameters<typeof paint>[1]; overlay?: ImageBitmap };
-export const effects: Record<TransitionKind, string> = { fade: "Fade", zoom: "Zoom", slide: "Slide", blur: "Blur" };
+export const effects: Record<TransitionKind, string> = {
+  glitch: "Glitch",
+  whip: "Whip pan",
+  leak: "Light leak",
+  burn: "Film burn",
+  fade: "Fade",
+  zoom: "Zoom",
+  slide: "Slide",
+  blur: "Blur",
+};
 
 export function blendProgress(outgoing: Span, time: number) {
   if (!outgoing.outgoing) return 0;
@@ -38,7 +47,21 @@ export function compositor(canvas: HTMLCanvasElement) {
     for (const f of frames) {
       draw(buffer, f);
       g.save();
-      if (kind === "slide") {
+      if (kind === "glitch") {
+        const intensity = Math.sin(Math.PI * p);
+        if (f === b) g.globalAlpha = p;
+        const band = Math.max(1, Math.round(h / 36));
+        for (let y = 0; y < h; y += band) {
+          const x = Math.round(Math.sin(y * 17 + Math.floor(time * 30) * 11) * intensity * w * 0.08);
+          g.filter = "hue-rotate(" + Math.round(x * 2) + "deg)";
+          g.drawImage(buffer, 0, y, w, band, x, y, w, band);
+          g.drawImage(buffer, 0, y, w, band, x + (x > 0 ? -w : w), y, w, band);
+        }
+      } else if (kind === "whip") {
+        g.filter = "blur(" + blur + "px)";
+        const slide = Math.round(w * p);
+        for (const d of [-2, -1, 0, 1, 2]) g.drawImage(buffer, (f === a ? 0 : w) - slide + 2 * w * d, 0);
+      } else if (kind === "slide") {
         g.drawImage(buffer, (f === a ? 0 : w) - shift, 0);
       } else {
         if (f === b) g.globalAlpha = p;
@@ -50,6 +73,20 @@ export function compositor(canvas: HTMLCanvasElement) {
         }
         g.drawImage(buffer, ((1 - scale) * w) / 2, ((1 - scale) * h) / 2, w * scale, h * scale);
       }
+      g.restore();
+    }
+    if (kind === "leak" || kind === "burn") {
+      g.save();
+      g.globalCompositeOperation = "screen";
+      g.globalAlpha = Math.sin(Math.PI * p);
+      const x = w * (kind === "burn" ? 1 - p : p),
+        y = h * 0.45;
+      const glow = g.createRadialGradient(x, y, 0, x, y, Math.hypot(w, h) * (kind === "burn" ? 1 : 0.59));
+      glow.addColorStop(0, "#fffbe9");
+      glow.addColorStop(0.42, kind === "burn" ? "#ff5100" : "#ff9583");
+      glow.addColorStop(1, kind === "burn" ? "#651400" : "#0000");
+      g.fillStyle = glow;
+      g.fillRect(0, 0, w, h);
       g.restore();
     }
   };

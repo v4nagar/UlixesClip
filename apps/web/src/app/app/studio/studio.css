@@ -88,6 +88,47 @@
   font-weight: 650;
   padding: 0;
 }
+.studio .drawer {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px;
+  min-width: 0;
+}
+.studio .drawer[open],
+.studio .drawer-body,
+.studio .cue-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+}
+.studio .drawer summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.studio .drawer small {
+  display: block;
+}
+.studio .cue-list {
+  max-height: 220px;
+  overflow: auto;
+}
+.studio .drawer :is(button, input, select),
+.studio input[type="file"] {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.studio.render-queue {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  padding: 12px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  max-height: 220px;
+  overflow: auto;
+}
+.studio.render-queue .tools {
+  margin-top: 6px;
+}
 .studio .desk {
   display: grid;
   grid-template-columns: minmax(180px, 20%) minmax(0, 1fr) minmax(212px, 22%);

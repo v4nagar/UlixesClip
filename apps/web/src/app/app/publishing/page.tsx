@@ -1,5 +1,6 @@
 "use client";
 
+import {Calendar} from "./Calendar";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, newKey } from "@/lib/api";
@@ -22,10 +23,11 @@ interface Publishing {
 }
 interface Task {
   id: string;
-  export_id: string;
-  clip_id: string;
+  asset_id: string | null;
+  export_id: string | null;
+  clip_id: string | null;
   clip_title: string;
-  revision: number;
+  revision: number | null;
   account_id: string;
   account_name: string;
   account_status: string;
@@ -86,12 +88,14 @@ function badge(state: string) {
 const errText = (e: unknown, fallback: string) => (e instanceof ApiError ? e.message : fallback);
 
 export default function PublishingPage() {
-  const { org } = useSession();
+  const { org,me } = useSession();
   const canEdit = org.role !== "viewer";
   const [p, setP] = useState<Publishing | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [studioId, setStudioId] = useState("");
+  const pendingKey = "youtube-source:" + org.id;
   const [preselect, setPreselect] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -109,10 +113,17 @@ export default function PublishingPage() {
     const q = new URLSearchParams(window.location.search);
     const c = q.get("connect");
     if (c) setNotice(CONNECT_MSG[c] ?? { ok: false, text: "The connection did not complete." });
+    if (c) {
+      const pending = sessionStorage.getItem(pendingKey);
+      sessionStorage.removeItem(pendingKey);
+      q.delete("connect");
+      if (pending) new URLSearchParams(pending).forEach((value, key) => q.set(key, value));
+      window.history.replaceState(null, "", window.location.pathname + (q.size ? "?" + q : ""));
+    }
+    setStudioId(q.get("studio") || "");
     setPreselect(q.get("export"));
-    if (c) window.history.replaceState(null, "", window.location.pathname + (q.get("export") ? `?export=${q.get("export")}` : ""));
     load();
-  }, [load]);
+  }, [load, pendingKey]);
 
   // Keep in-flight tasks fresh.
   const active = tasks.some((t) => ["SCHEDULED", "UPLOADING", "PLATFORM_PROCESSING", "RETRY_WAIT"].includes(t.state));
@@ -143,6 +154,7 @@ export default function PublishingPage() {
     setError(null);
     try {
       const r = await api<{ url: string }>("POST", "/v1/social/youtube/connect");
+      sessionStorage.setItem(pendingKey, window.location.search);
       window.location.assign(r.url); // Google's consent screen; it returns to /api/v1/social/youtube/callback
     } catch (e) {
       setError(errText(e, "Could not start the connection."));
@@ -157,7 +169,7 @@ export default function PublishingPage() {
     <div className="stack" style={{ maxWidth: 1000 }}>
       <div>
         <h1>Publishing</h1>
-        <p className="sub">Send finished exports to YouTube. Every post is approved by someone with publishing rights before it can be scheduled.</p>
+        <p className="sub">Send finished exports and Studio edits to YouTube. Every post is approved by someone with publishing rights before it can be scheduled.</p>
       </div>
 
       {!p.configured && (
@@ -186,6 +198,7 @@ export default function PublishingPage() {
         </div>
       )}
 
+      <Calendar key={org.id+me.user.id} scope={org.id+":"+me.user.id} tasks={tasks}/>
       <section className="card stack">
         <div className="row" style={{ justifyContent: "space-between" }}>
           <h2>YouTube channels</h2>
@@ -241,7 +254,12 @@ export default function PublishingPage() {
         )}
       </section>
 
-      {canEdit && connected.length > 0 && <NewTask accounts={connected} preselect={preselect} onCreated={() => run(async () => {}, "Draft created. It needs approval before it can be scheduled.")} />}
+      {canEdit && connected.length > 0 && <NewTask key={studioId || preselect} studioId={studioId} accounts={connected} preselect={preselect} onCreated={() => {
+        window.history.replaceState(null, "", window.location.pathname);
+        setStudioId("");
+        setPreselect(null);
+        void run(async () => {}, "Draft created. It needs approval before it can be scheduled.");
+      }} />}
 
       <section className="card stack" style={{ padding: 0 }}>
         <h2 style={{ padding: "16px 16px 0" }}>Posts</h2>
@@ -269,7 +287,8 @@ export default function PublishingPage() {
   );
 }
 
-function NewTask({ accounts, preselect, onCreated }: { accounts: Account[]; preselect: string | null; onCreated: () => void }) {
+function NewTask({ studioId, accounts, preselect, onCreated }: { studioId: string; accounts: Account[]; preselect: string | null; onCreated: () => void }) {
+  const [video, setVideo] = useState<{ original_filename: string; media?: { proxy?: { url: string } }; retention_until?: string } | null>(null);
   const [exports, setExports] = useState<ReadyExport[] | null>(null);
   const [exportId, setExportId] = useState("");
   const [accountId, setAccountId] = useState(accounts[0]!.id);
@@ -281,6 +300,27 @@ function NewTask({ accounts, preselect, onCreated }: { accounts: Account[]; pres
   const [key, setKey] = useState(newKey);
 
   useEffect(() => {
+    if (studioId) {
+      let active = true;
+      let timer: ReturnType<typeof setTimeout>;
+      async function check() {
+        try {
+          if (!/^[a-f0-9-]{36}$/i.test(studioId)) throw Error();
+          const v = await api<NonNullable<typeof video> & { state: string; failure?: { message: string } }>("GET", "/v1/assets/" + studioId);
+          if (!active) return;
+          if (v.state === "READY") {
+            setVideo(v);
+            setTitle((prev) => prev || v.original_filename.replace(/\.mp4$/i, "").slice(0, 100));
+          } else if (v.state === "VALIDATING") {
+            timer = setTimeout(check, 2500);
+          } else setErr(v.failure?.message || "Video validation failed.");
+        } catch {
+          if (active) setErr("Could not load this Studio video. Refresh to retry.");
+        }
+      }
+      void check();
+      return () => { active = false; clearTimeout(timer); };
+    }
     api<{ items: ReadyExport[] }>("GET", "/v1/exports?limit=50")
       .then((r) => {
         const ready = r.items.filter((e) => e.state === "READY");
@@ -292,7 +332,7 @@ function NewTask({ accounts, preselect, onCreated }: { accounts: Account[]; pres
         }
       })
       .catch(() => setExports([]));
-  }, [preselect]);
+  }, [preselect, studioId]);
 
   const bad = /[<>]/.test(title) || /[<>]/.test(description);
   async function submit(e: React.FormEvent) {
@@ -300,7 +340,7 @@ function NewTask({ accounts, preselect, onCreated }: { accounts: Account[]; pres
     setBusy(true);
     setErr(null);
     try {
-      await api("POST", "/v1/publish-tasks", { export_id: exportId, account_id: accountId, title: title.trim(), description: description.trim(), privacy }, { "idempotency-key": key });
+      await api("POST", "/v1/publish-tasks", { ...(studioId ? { asset_id: studioId } : { export_id: exportId }), account_id: accountId, title: title.trim(), description: description.trim(), privacy }, { "idempotency-key": key });
       setKey(newKey());
       setTitle("");
       setDescription("");
@@ -323,7 +363,13 @@ function NewTask({ accounts, preselect, onCreated }: { accounts: Account[]; pres
       ) : (
         <>
           <div className="grid2">
-            <label>
+            {studioId ? (
+              <div className="stack">
+                <strong>{video?.original_filename ?? (err ? "Studio video unavailable" : "Checking your Studio video…")}</strong>
+                {video?.media?.proxy && <video style={{ maxHeight: 300, width: "100%" }} controls src={video.media.proxy.url} />}
+                {video?.retention_until && <small>Publish before {new Date(video.retention_until).toLocaleString()} when this copy expires.</small>}
+              </div>
+            ) : <label>
               Export
               <select
                 required
@@ -341,7 +387,7 @@ function NewTask({ accounts, preselect, onCreated }: { accounts: Account[]; pres
                   </option>
                 ))}
               </select>
-            </label>
+            </label>}
             <label>
               Channel
               <select value={accountId} onChange={(e) => setAccountId(e.target.value)}>
@@ -372,7 +418,7 @@ function NewTask({ accounts, preselect, onCreated }: { accounts: Account[]; pres
           {bad && <div className="alert warn">YouTube does not allow &lt; or &gt; in titles or descriptions.</div>}
           {err && <div className="alert bad">{err}</div>}
           <div className="row">
-            <button className="btn primary" disabled={busy || !exportId || !title.trim() || bad}>
+            <button className="btn primary" disabled={busy || (studioId ? !video : !exportId) || !title.trim() || bad}>
               {busy ? "Saving…" : "Save as draft"}
             </button>
           </div>
@@ -401,7 +447,7 @@ function TaskRow({ t, canEdit, canPublish, busy, run }: { t: Task; canEdit: bool
         <div style={{ minWidth: 0 }}>
           <strong style={{ overflowWrap: "anywhere" }}>{t.metadata.title}</strong>
           <div className="sub" style={{ fontSize: "0.85rem" }}>
-            <Link href={`/app/clips/${t.clip_id}`}>{t.clip_title}</Link> · revision {t.revision} · {t.account_name} · {t.metadata.privacy}
+            {t.asset_id ? "Studio · " + t.clip_title : <><Link href={`/app/clips/${t.clip_id}`}>{t.clip_title}</Link> · revision {t.revision}</>} · {t.account_name} · {t.metadata.privacy}
           </div>
         </div>
         <div style={{ textAlign: "right" }}>

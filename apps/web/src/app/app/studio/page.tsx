@@ -1,6 +1,8 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useSession } from "@/lib/session";
+import { uploadFile } from "@/lib/upload";
 import { api } from "@/lib/api";
 import {
   sourceTime,
@@ -35,26 +37,86 @@ import { TransitionTrack, TransitionEditor } from "./TransitionTrack";
 import { Library } from "./Library";
 import { Effects, Layer, Movement, Picture, Sound, TextStyle } from "./Tools";
 import { Wave } from "./Wave";
-import { applyStyle, editPoints, grabFrame, nextPoint, pickStyle, snapLayer, toggleMarker, type Style } from "./timeline";
+import {
+  applyStyle,
+  editPoints,
+  grabFrame,
+  nextPoint,
+  pickStyle,
+  snapLayer,
+  toggleMarker,
+  type Style,
+} from "./timeline";
 import { graphicLayer, newShape, newText, stickers, type Graphic } from "./graphics";
 import { AudioTracks } from "./AudioTracks";
+import { loadFont, parseCube, stabilize } from "./picture";
+import { Finishing, FinishPreview } from "./Finishing";
+import { loadGif } from "./gif";
+import { Projects, Shortcuts, bindings, type Keys } from "./Projects";
+import { QueueProvider, Batch } from "./Queue";
+import { readPreferences } from "../../../lib/preferences";
 import "./studio.css";
 
+async function openExport(exportId: string): Promise<Draft> {
+  const item = await api<{ clip_id: string; revision: number; downloads?: { mp4: { url: string } } }>(
+    "GET",
+    "/v1/exports/" + exportId,
+  );
+  if (!item.downloads?.mp4) throw Error("This export is unavailable.");
+  const clip = await api<{ title: string }>("GET", "/v1/clips/" + item.clip_id);
+  const res = await fetch(item.downloads.mp4.url);
+  if (!res.ok) throw Error("Could not load this export. Refresh to retry.");
+  const name = clip.title + " v" + item.revision;
+  const shot = await inspect(new File([await res.blob()], name + ".mp4", { type: "video/mp4" }));
+  const ratio = (Object.keys(ratios) as Draft["ratio"][]).find((key) => {
+    const [w, h] = ratios[key];
+    return w * shot.sourceHeight! === h * shot.sourceWidth!;
+  });
+  return { ...empty, name, ratio: ratio ?? empty.ratio, clips: [shot] };
+}
+
 export default function Studio() {
+  return (
+    <Suspense fallback={<p>Opening Studio…</p>}>
+      <StudioDraft />
+    </Suspense>
+  );
+}
+
+function StudioDraft() {
   const { org, me, canEdit } = useSession();
+  const id = useSearchParams().get("export");
+  const source = id && /^[a-f0-9-]{36}$/i.test(id) ? id : "";
+  const project = useSearchParams().get("project") ?? "";
+  const scope = me.user.id + ":" + org.id;
+  const key = scope + (source ? ":export:" + source : /^[a-f0-9-]{36}$/i.test(project) ? ":project:" + project : "");
   return canEdit ? (
-    <Editor storageKey={me.user.id + ":" + org.id} />
+    <QueueProvider key={scope}>
+      <Editor key={key} scope={scope} storageKey={key} exportId={source} />
+    </QueueProvider>
   ) : (
     <p>Ask a workspace editor for editing access.</p>
   );
 }
 
-function Editor({ storageKey }: { storageKey: string }) {
+function Editor({ storageKey, exportId, scope }: { scope: string; storageKey: string; exportId: string }) {
+  const { org } = useSession();
+  const [stabilizing, setStabilizing] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [keys, setKeys] = useState<Keys>(bindings);
+  const keysId = "studio:shortcuts:" + scope;
+  useEffect(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem(keysId) ?? "null");
+      if (stored && Object.keys(bindings).every((k) => /^[a-z]$/.test(stored[k]))) setKeys(stored);
+    } catch {}
+  }, [keysId]);
   const [draft, setDraft] = useState(empty);
   const [tool, setTool] = useState("Trim");
   const [ready, setReady] = useState(false);
   const [save, setSave] = useState("Opening draft…");
   const [error, setError] = useState("");
+  const [recording, setRecording] = useState(false);
   const [playing, play] = useState(false);
   const [time, setTime] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -125,7 +187,7 @@ function Editor({ storageKey }: { storageKey: string }) {
   const layer = layers[li];
   const viewTime = Math.min(time, Math.max(0, len - 0.00001));
   const canSplit = layer
-    ? time - layer.at >= 0.1 && layer.at + duration(layer) - time >= 0.1
+    ? !layer.locked && time - layer.at >= 0.1 && layer.at + duration(layer) - time >= 0.1
     : !tail && c && sourceTime(c, local) - c.start >= 0.1 && c.end - sourceTime(c, local) >= 0.1;
   const actions: LayerActions = {
     async track(l) {
@@ -158,6 +220,7 @@ function Editor({ storageKey }: { storageKey: string }) {
       seek(at ?? time);
     },
     update(next, t, field) {
+      if (layers.find((l) => l.id === next.id)?.locked) return;
       setSelected(next.id);
       const pos = t ?? (activeAt(next, time) ? time : next.at);
       change({ ...draft, layers: layers.map((l) => (l.id === next.id ? next : l)) }, pos, field ? next.id + field : "");
@@ -166,7 +229,8 @@ function Editor({ storageKey }: { storageKey: string }) {
       const copy = [...layers],
         from = copy.findIndex((l) => l.id === id),
         to = Math.max(0, Math.min(layers.length - 1, from + delta));
-      if (from < 0 || from === to) return;
+      if (from < 0 || from === to || layers.slice(Math.min(from, to), Math.max(from, to) + 1).some((l) => l.locked))
+        return;
       copy.splice(to, 0, ...copy.splice(from, 1));
       change({ ...draft, layers: copy }, time, gesture ? id + gesture : "");
     },
@@ -177,6 +241,7 @@ function Editor({ storageKey }: { storageKey: string }) {
     change({ ...base, layers: [...(base.layers ?? []), ...incoming] }, at, "", base);
   }
   function removeSelected() {
+    if (layer?.locked) return;
     if (!layer) {
       if (c && !tail) replace(1);
       return;
@@ -276,7 +341,46 @@ function Editor({ storageKey }: { storageKey: string }) {
     setSelected(sound.id);
     change({ ...draft, clips: copy, layers: [...layers, sound] });
   }
-  async function addGraphic(g: Graphic, adjustment?: string) {
+  async function card(kind: string, at?: number) {
+    play(false);
+    setBusy(true);
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1000;
+      const g = canvas.getContext("2d")!,
+        gradient = g.createLinearGradient(0, 0, 900, 1000);
+      gradient.addColorStop(0, kind === "Intro" ? "#133647" : "#331838");
+      gradient.addColorStop(1, "#090b19");
+      g.fillStyle = gradient;
+      g.fillRect(0, 0, 1000, 1000);
+      g.fillStyle = kind === "Intro" ? "#55ecd1" : "#ff874d";
+      g.fillRect(439, 590, 122, 7);
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve));
+      if (!blob) throw Error("Could not create card.");
+      const shot: Shot = {
+        ...(await inspect(new File([blob], kind + ".png", { type: "image/png" }))),
+        end: 3,
+        fit: "cover",
+        position: 0.5,
+        size: 8,
+        title: kind === "Intro" ? draft.name : "Thanks for watching",
+        titleAnim: kind === "Intro" ? "rise" : "fade",
+        fade: 0.25,
+      };
+      const index = at === undefined ? (kind === "Intro" ? 0 : clips.length) : spans.findIndex((s) => s.right > at);
+      const copy = [...clips];
+      const slot = index < 0 ? clips.length : index;
+      copy.splice(slot, 0, shot);
+      setSelected("");
+      setTool("Text");
+      change({ ...draft, clips: copy }, layout(copy)[slot].at + 0.65);
+    } catch (err) {
+      fail(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function addGraphic(g: Graphic, adjustment?: string, sticker = false) {
     play(false);
     try {
       const l = await graphicLayer(
@@ -284,6 +388,10 @@ function Editor({ storageKey }: { storageKey: string }) {
         Math.min(time, Math.max(0, len - 0.5)),
         len ? Math.min(4, Math.max(1, len - time)) : 4,
       );
+      if (sticker) {
+        l.enter = { kind: "pop", seconds: 0.4 };
+        l.exit = { kind: "spin", seconds: 0.32 };
+      }
       if (adjustment) {
         l.graphic = undefined;
         l.adjustment = adjustment;
@@ -296,6 +404,21 @@ function Editor({ storageKey }: { storageKey: string }) {
       fail(String(e));
     }
   }
+  async function restore(value: Draft) {
+    setBusy(true);
+    play(false);
+    try {
+      for (const c of value.clips) if (c.customFont) c.font = await loadFont(c.customFont);
+      await Promise.all([...value.clips, ...(value.layers ?? [])].map((c) => loadGif(c.file)));
+      setSelected("");
+      setCutId("");
+      change(value, 0);
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   const lastEdit = useRef({ field: "", at: 0 });
   const current = useRef(draft);
   current.current = draft;
@@ -306,16 +429,26 @@ function Editor({ storageKey }: { storageKey: string }) {
   useEffect(() => {
     let live = true;
     async function init() {
+      const prefs = readPreferences(scope);
+      setResolution(prefs.resolution);
+      setSnapping(prefs.snapping);
       let initial: Draft = empty;
       try {
-        initial = (await draftStore(storageKey)) || empty;
+        initial = (await draftStore(storageKey)) || (exportId ? empty : { ...empty, ratio: prefs.ratio });
       } catch {
         if (live) setError("Browser storage is unavailable. Export before leaving.");
       }
       if (!live) return;
       const url = new URL(location.href),
         id = url.searchParams.get("clip");
-      if (id && /^[a-f0-9-]{36}$/i.test(id)) {
+      if (exportId && initial === empty) {
+        try {
+          initial = await openExport(exportId);
+        } catch (e) {
+          if (live) setError(String(e));
+          return;
+        }
+      } else if (!exportId && id && /^[a-f0-9-]{36}$/i.test(id)) {
         try {
           const item = await api<{ title: string; preview?: { url: string; stale: boolean } }>(
             "GET",
@@ -336,6 +469,20 @@ function Editor({ storageKey }: { storageKey: string }) {
         if (live) history.replaceState(null, "", url.pathname);
       }
       if (live) {
+        try {
+          await Promise.all([...initial.clips, ...(initial.layers ?? [])].map((c) => loadGif(c.file)));
+        } catch (err) {
+          setError(String(err));
+        }
+        for (const shot of initial.clips)
+          if (shot.customFont) {
+            try {
+              shot.font = await loadFont(shot.customFont);
+            } catch {
+              setError("Could not load " + shot.customFont.name);
+            }
+          }
+        if (!live) return;
         setDraft(initial);
         setReady(true);
       }
@@ -345,7 +492,7 @@ function Editor({ storageKey }: { storageKey: string }) {
       live = false;
       abort.current?.abort();
     };
-  }, [storageKey]);
+  }, [storageKey, exportId]);
   useEffect(() => {
     if (!ready) return;
     let active = true;
@@ -475,7 +622,7 @@ function Editor({ storageKey }: { storageKey: string }) {
       setBusy(false);
     }
   }
-  async function download() {
+  async function download(publish = false) {
     play(false);
     setProgress(0);
     setError("");
@@ -486,6 +633,21 @@ function Editor({ storageKey }: { storageKey: string }) {
       const { render } = await import("./render");
       const blob = await render(draft, resolution, controller.signal, setProgress);
       if (controller.signal.aborted) return;
+      if (publish) {
+        setUploading(true);
+        setProgress(0);
+        const file = new File([blob], (draft.name.trim() || "Studio").slice(0, 240) + ".mp4", { type: "video/mp4" });
+        const session = await uploadFile(
+          file,
+          org.id,
+          (p) => {
+            setProgress(Math.round((100 * p.sentBytes) / p.totalBytes));
+          },
+          controller.signal,
+        );
+        if (!controller.signal.aborted) location.assign("/app/publishing?studio=" + session.asset_id);
+        return;
+      }
       const href = URL.createObjectURL(blob);
       setResult(href);
       const a = document.createElement("a");
@@ -495,6 +657,7 @@ function Editor({ storageKey }: { storageKey: string }) {
     } catch (e) {
       if (!controller.signal.aborted) fail("Export failed. " + String(e));
     } finally {
+      setUploading(false);
       setProgress(null);
     }
   }
@@ -506,26 +669,38 @@ function Editor({ storageKey }: { storageKey: string }) {
         progress !== null ||
         (e.target instanceof HTMLElement &&
           e.target.closest("input,select,textarea") &&
-          !(e.target instanceof HTMLInputElement && e.target.type === "range" && e.key.toLowerCase() === "k")) ||
+          !(
+            e.target instanceof HTMLInputElement &&
+            e.target.type === "range" &&
+            e.key.toLowerCase() === keys.Keyframe
+          )) ||
         (e.code === "Space" && e.target instanceof HTMLButtonElement)
       )
         return;
       const cmd = e.ctrlKey || e.metaKey;
       if (cmd && e.key.toLowerCase() === "z") undo(e.shiftKey);
       else if (e.code === "Space") toggle();
-      else if (layer && !layer.adjustment && !layer.audioOnly && e.key.toLowerCase() === "k" && !cmd && !e.repeat) {
+      else if (
+        layer &&
+        !layer.adjustment &&
+        !layer.audioOnly &&
+        e.key.toLowerCase() === keys.Keyframe &&
+        !cmd &&
+        !e.repeat
+      ) {
         const at = editTime(layer, time);
         actions.update(toggleKey(layer, at), at);
       } else if ((layer || c) && e.key === "Delete") removeSelected();
-      else if (canSplit && e.key.toLowerCase() === "s" && !cmd) splitHere();
+      else if (canSplit && e.key.toLowerCase() === keys.Split && !cmd) splitHere();
       else if (len && e.key === "ArrowLeft") seek(time - (e.shiftKey ? 1 : 1 / 30));
       else if (len && e.key === "ArrowRight") seek(time + (e.shiftKey ? 1 : 1 / 30));
       else if (len && e.key === "ArrowUp") jump(-1);
       else if (len && e.key === "ArrowDown") jump(1);
       else if (len && e.key === "Home") seek(0);
       else if (len && e.key === "End") seek(len);
-      else if (len && e.key.toLowerCase() === "m" && !cmd) mark();
-      else if (c && !tail && !layer && e.key.toLowerCase() === "f" && !cmd) void freeze();
+      else if (len && e.key.toLowerCase() === keys.Marker && !cmd) mark();
+      else if (c && !tail && !layer && e.key.toLowerCase() === keys.Freeze && !cmd) void freeze();
+      else if (!cmd && !e.repeat && (layer || c) && e.key.toLowerCase() === keys.Duplicate) duplicate();
       else if (cmd && e.altKey && e.key.toLowerCase() === "c") copyStyle();
       else if (cmd && e.altKey && e.key.toLowerCase() === "v") pasteStyle();
       else return;
@@ -534,7 +709,14 @@ function Editor({ storageKey }: { storageKey: string }) {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
-  if (!ready) return <p>Opening Studio…</p>;
+  if (!ready)
+    return error ? (
+      <p role="alert">
+        {error} <a href="/app/exports">Back to exports</a>
+      </p>
+    ) : (
+      <p>Opening Studio…</p>
+    );
   function slider(
     label: string,
     key: "volume" | "x" | "y" | "zoom" | "position" | "size" | "fade",
@@ -572,7 +754,8 @@ function Editor({ storageKey }: { storageKey: string }) {
       )}
       {progress !== null && (
         <div className="rendering" role="status">
-          Rendering MP4 · {progress}% <progress max={100} value={progress} />
+          {stabilizing ? "Stabilizing" : uploading ? "Saving video for YouTube" : "Rendering MP4"} · {progress}%{" "}
+          <progress max={100} value={progress} />
           <button onClick={() => abort.current?.abort()}>Cancel</button>
         </div>
       )}
@@ -594,11 +777,42 @@ function Editor({ storageKey }: { storageKey: string }) {
             ↷ Redo
           </button>
           <button
-            onClick={() => {
-              if (confirm("Clear the current draft and start a new edit?")) change(empty, 0);
+            onClick={async () => {
+              if (recording) return fail("Stop the voiceover before resetting this project.");
+              if (
+                !confirm(
+                  exportId
+                    ? "Reset this draft to the original export? You can undo this change."
+                    : "Clear this timeline? A checkpoint will be saved first.",
+                )
+              )
+                return;
+              play(false);
+              setBusy(true);
+              try {
+                await draftStore(storageKey, draft, true);
+                change(
+                  exportId
+                    ? await openExport(exportId)
+                    : {
+                        ...empty,
+                        ratio: readPreferences(scope).ratio,
+                        name: draft.name,
+                        folder: draft.folder,
+                        favorite: draft.favorite,
+                      },
+                  0,
+                );
+                setCutId("");
+                setSelected("");
+              } catch (e) {
+                fail(String(e));
+              } finally {
+                setBusy(false);
+              }
             }}
           >
-            New edit
+            {exportId ? "Reset to original" : "Clear timeline"}
           </button>
           <select
             aria-label="Resolution"
@@ -613,8 +827,15 @@ function Editor({ storageKey }: { storageKey: string }) {
             <option value="1440">1440p · QHD</option>
             <option value="2160">2160p · 4K</option>
           </select>
-          <button className="primary" disabled={!len} onClick={download}>
+          <button className="primary" disabled={!len} onClick={() => download()}>
             Export MP4 ↗
+          </button>
+          <button
+            disabled={!len}
+            onClick={() => download(true)}
+            title="Render and upload this edit to your workspace for review"
+          >
+            Prepare for YouTube
           </button>
           {result && (
             <a href={result} download={draft.name + ".mp4"}>
@@ -634,12 +855,33 @@ function Editor({ storageKey }: { storageKey: string }) {
         </div>
         <div className="desk">
           <section className="panel assets">
+            <Projects
+              recording={recording}
+              d={draft}
+              scope={scope}
+              id={storageKey}
+              fail={fail}
+              restore={restore}
+              change={(p) => change({ ...draft, ...p }, time, Object.keys(p)[0])}
+            />
+            <Batch draft={draft} resolution={resolution} disabled={!len} />
+            <Shortcuts
+              keys={keys}
+              update={(k) => {
+                setKeys(k);
+                try {
+                  localStorage.setItem(keysId, JSON.stringify(k));
+                } catch {
+                  fail("Cannot save shortcut settings in this browser.");
+                }
+              }}
+            />
             <h2>Media</h2>
             <input
               hidden
               ref={files}
               type="file"
-              accept="video/*,image/jpeg,image/png,image/webp"
+              accept="video/*,image/jpeg,image/png,image/webp,image/gif"
               multiple
               onChange={(e) => {
                 add(Array.from(e.target.files || []));
@@ -655,7 +897,7 @@ function Editor({ storageKey }: { storageKey: string }) {
               multiple
               aria-label="Layer files"
               ref={layerFiles}
-              accept="video/*,image/jpeg,image/png,image/webp"
+              accept="video/*,image/jpeg,image/png,image/webp,image/gif"
               onChange={(e) => {
                 add(Array.from(e.target.files ?? []), true);
                 e.target.value = "";
@@ -668,6 +910,7 @@ function Editor({ storageKey }: { storageKey: string }) {
               ＋ Adjustment layer
             </button>
             <AudioTracks
+              recording={setRecording}
               locked={busy || progress !== null}
               time={time}
               pause={() => play(false)}
@@ -720,11 +963,37 @@ function Editor({ storageKey }: { storageKey: string }) {
                 <button onClick={() => change({ ...draft, music: undefined })}>Remove music</button>
               </>
             )}
+            <Finishing
+              d={draft}
+              time={time}
+              fail={fail}
+              patch={(p) => {
+                const base = current.current;
+                change({ ...base, ...p }, time, Object.keys(p)[0], base);
+              }}
+            />
             <h3>Text &amp; graphics</h3>
+            <div className="pair">
+              {(["Intro", "Outro"] as const).map((kind) => (
+                <button
+                  key={kind}
+                  draggable
+                  onDragStart={(e) => e.dataTransfer.setData("application/x-studio-card", kind)}
+                  onClick={() => void card(kind)}
+                >
+                  {kind} card
+                </button>
+              ))}
+            </div>
+            <small>Click to place at the beginning or end, or drag onto the timeline drop row.</small>
             <button onClick={() => addGraphic(newText())}>＋ Text layer</button>
             <div className="stickers" role="group" aria-label="Stickers">
               {stickers.map((e) => (
-                <button key={e} title={"Add " + e} onClick={() => addGraphic({ ...newText(e), outline: 0, shadow: false })}>
+                <button
+                  key={e}
+                  title={"Add " + e}
+                  onClick={() => addGraphic({ ...newText(e), outline: 0, shadow: false }, undefined, true)}
+                >
                   {e}
                 </button>
               ))}
@@ -763,7 +1032,9 @@ function Editor({ storageKey }: { storageKey: string }) {
                   type="color"
                   aria-label="Progress bar color"
                   value={draft.progress.color}
-                  onChange={(e) => change({ ...draft, progress: { ...draft.progress!, color: e.target.value } }, time, "bar")}
+                  onChange={(e) =>
+                    change({ ...draft, progress: { ...draft.progress!, color: e.target.value } }, time, "bar")
+                  }
                 />
                 <button
                   aria-pressed={draft.progress.top}
@@ -824,6 +1095,7 @@ function Editor({ storageKey }: { storageKey: string }) {
                         locked={busy || progress !== null}
                       />
                     ))}
+                  <FinishPreview draft={draft} time={viewTime} />
                 </div>
               ) : (
                 <div>
@@ -848,7 +1120,37 @@ function Editor({ storageKey }: { storageKey: string }) {
           <section className="panel inspector" key={layer?.id ?? "base"}>
             {layer ? (
               <>
-                <LayerInspector l={layer} time={time} index={li} count={layers.length} actions={actions} />
+                <div className="tools">
+                  {(["locked", "hidden", "muted"] as const)
+                    .filter((k) => !((k === "hidden" && layer.audioOnly) || (k === "muted" && layer.image)))
+                    .map((k) => (
+                      <button
+                        key={k}
+                        aria-pressed={!!layer[k]}
+                        disabled={!!layer.locked && k !== "locked"}
+                        onClick={() =>
+                          change({ ...draft, layers: layers.map((l) => (l === layer ? { ...l, [k]: !l[k] } : l)) })
+                        }
+                      >
+                        {k === "locked"
+                          ? layer.locked
+                            ? "Unlock"
+                            : "Lock"
+                          : k === "hidden"
+                            ? layer.hidden
+                              ? "Show"
+                              : "Hide"
+                            : layer.muted
+                              ? "Unmute"
+                              : "Mute"}
+                      </button>
+                    ))}
+                </div>
+                {layer.locked ? (
+                  <small>This track is locked. Unlock it to edit or remove it.</small>
+                ) : (
+                  <LayerInspector l={layer} time={time} index={li} count={layers.length} actions={actions} />
+                )}
                 <button onClick={() => setSelected("")}>Done</button>
               </>
             ) : (
@@ -1004,11 +1306,92 @@ function Editor({ storageKey }: { storageKey: string }) {
                         </button>
                       </>
                     )}
+                    {tool === "Picture" && (
+                      <>
+                        <button
+                          aria-pressed={!!c.backdrop}
+                          onClick={() => update({ backdrop: !c.backdrop, fit: "contain" })}
+                        >
+                          Blur background
+                        </button>
+                        {!c.image && (
+                          <button
+                            onClick={async () => {
+                              if (c.stabilization) {
+                                update({ stabilization: undefined });
+                                return;
+                              }
+                              const controller = new AbortController();
+                              abort.current = controller;
+                              play(false);
+                              setStabilizing(true);
+                              setProgress(0);
+                              try {
+                                const stabilization = await stabilize(c, controller.signal, setProgress);
+                                if (!controller.signal.aborted) update({ stabilization });
+                              } catch (e) {
+                                if (!controller.signal.aborted) fail(String(e));
+                              } finally {
+                                setProgress(null);
+                                setStabilizing(false);
+                              }
+                            }}
+                          >
+                            {c.stabilization ? "Remove stabilization" : "Stabilize video"}
+                          </button>
+                        )}
+                        <small>Stabilization smooths camera shake and zooms in 12%.</small>
+                        <label>
+                          Import 3D LUT (.cube)
+                          <input
+                            type="file"
+                            accept=".cube"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = "";
+                              if (!file) return;
+                              play(false);
+                              setBusy(true);
+                              try {
+                                if (file.size > 24000000) throw Error("LUT file too large.");
+                                update({ lut: parseCube(await file.text(), file.name) });
+                              } catch (err) {
+                                fail(String(err));
+                              } finally {
+                                setBusy(false);
+                              }
+                            }}
+                          />
+                        </label>
+                        {c.lut && <button onClick={() => update({ lut: undefined })}>Remove {c.lut.name}</button>}
+                      </>
+                    )}
                     {tool === "Audio" && <Sound c={c} update={update} detach={detachAudio} />}
                     {tool === "Effects" && <Effects c={c} update={update} />}
                     {tool === "Overlay" && <Layer c={c} update={update} />}
                     {tool === "Text" && (
                       <>
+                        <label>
+                          Upload title font
+                          <input
+                            type="file"
+                            accept=".ttf,.otf,.woff,.woff2"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = "";
+                              if (!file) return;
+                              play(false);
+                              setBusy(true);
+                              try {
+                                update({ font: await loadFont(file), customFont: file });
+                              } catch {
+                                fail("Cannot read this font.");
+                              } finally {
+                                setBusy(false);
+                              }
+                            }}
+                          />
+                        </label>
                         <h3>Animated titles</h3>
                         <div className="pair">
                           {Object.entries({
@@ -1056,7 +1439,12 @@ function Editor({ storageKey }: { storageKey: string }) {
                             <button
                               key={name}
                               onClick={() =>
-                                update({ ...style, title: c.title || "Your title", outlineColor: "#14151c" })
+                                update({
+                                  ...style,
+                                  customFont: undefined,
+                                  title: c.title || "Your title",
+                                  outlineColor: "#14151c",
+                                })
                               }
                             >
                               {name}
@@ -1116,10 +1504,10 @@ function Editor({ storageKey }: { storageKey: string }) {
         <section className="sequence-panel">
           <div className="tools">
             <h2>Timeline</h2>
-            <button title="S" disabled={!canSplit} onClick={splitHere}>
+            <button title={keys.Split.toUpperCase()} disabled={!canSplit} onClick={splitHere}>
               ✂ Split
             </button>
-            <button disabled={!layer && (!c || tail)} onClick={duplicate}>
+            <button title={keys.Duplicate.toUpperCase()} disabled={!layer && (!c || tail)} onClick={duplicate}>
               Duplicate
             </button>
             {layer ? (
@@ -1134,13 +1522,17 @@ function Editor({ storageKey }: { storageKey: string }) {
                 </button>
               </>
             )}
-            <button disabled={!layer && (!c || tail)} onClick={removeSelected}>
+            <button disabled={layer ? !!layer.locked : !c || tail} onClick={removeSelected}>
               Delete
             </button>
-            <button title="F" disabled={!!layer || !c || tail || c.image} onClick={() => void freeze()}>
+            <button
+              title={keys.Freeze.toUpperCase()}
+              disabled={!!layer || !c || tail || c.image}
+              onClick={() => void freeze()}
+            >
               ❄ Freeze
             </button>
-            <button title="M" disabled={!len} onClick={mark}>
+            <button title={keys.Marker.toUpperCase()} disabled={!len} onClick={mark}>
               ⚑ Marker
             </button>
             <button title="Ctrl Alt C" disabled={!!layer || !c || tail} onClick={copyStyle}>
@@ -1195,7 +1587,9 @@ function Editor({ storageKey }: { storageKey: string }) {
                   if (busy || progress !== null) return;
                   const r = e.currentTarget.getBoundingClientRect();
                   const at = Math.max(0, Math.min(len, (len * (e.clientX - r.left)) / r.width));
-                  if (e.dataTransfer.files.length) add(Array.from(e.dataTransfer.files), true, at);
+                  const kind = e.dataTransfer.getData("application/x-studio-card");
+                  if (kind === "Intro" || kind === "Outro") void card(kind, at);
+                  else if (e.dataTransfer.files.length) add(Array.from(e.dataTransfer.files), true, at);
                   else if (clips[drag.current]) insertLayers([clips[drag.current]], draft, at);
                   drag.current = -1;
                 }}
@@ -1204,16 +1598,18 @@ function Editor({ storageKey }: { storageKey: string }) {
               </div>
               {len > 0 && !!draft.markers?.length && (
                 <div className="markers">
-                  {draft.markers.map((m) => (
-                    <button
-                      key={m}
-                      className="marker"
-                      style={{ left: (100 * m) / len + "%" }}
-                      title={"Marker " + clock(m) + " · double-click to remove"}
-                      onClick={() => seek(m)}
-                      onDoubleClick={() => change({ ...draft, markers: toggleMarker(draft.markers, m) })}
-                    />
-                  ))}
+                  {draft.markers
+                    .filter((m) => m <= len)
+                    .map((m) => (
+                      <button
+                        key={m}
+                        className="marker"
+                        style={{ left: (100 * m) / len + "%" }}
+                        title={"Marker " + clock(m) + " · double-click to remove"}
+                        onClick={() => seek(m)}
+                        onDoubleClick={() => change({ ...draft, markers: toggleMarker(draft.markers, m) })}
+                      />
+                    ))}
                 </div>
               )}
               {layers
@@ -1279,8 +1675,9 @@ function Editor({ storageKey }: { storageKey: string }) {
             </div>
           </div>
           <small>
-            Drag layers to move · Drag edges to trim · Drag up or down to stack · Space to play · S to split · ← → step
-            one frame (Shift: 1s) · ↑ ↓ jump between edits · M marker · F freeze frame · Ctrl Z to undo
+            Drag layers to move · Drag edges to trim · Drag up or down to stack · Space to play ·{" "}
+            {keys.Split.toUpperCase()} to split · ← → step one frame (Shift: 1s) · ↑ ↓ jump between edits ·{" "}
+            {keys.Marker.toUpperCase()} marker · {keys.Freeze.toUpperCase()} freeze frame · Ctrl Z to undo
           </small>
         </section>
       </fieldset>

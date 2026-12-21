@@ -1,0 +1,57 @@
+.planner-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(245px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.planner .month-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  text-align: center;
+}
+.planner .month-grid button {
+  padding: 7px 0;
+  cursor: pointer;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.planner .month-grid button[data-muted="true"] {
+  opacity: 0.46;
+}
+.planner .month-grid button[aria-pressed="true"],
+.planner .month-grid button:hover {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.planner .month-grid span {
+  display: flex;
+  justify-content: center;
+  height: 6px;
+  margin-top: 4px;
+  gap: 2px;
+}
+.planner .month-grid i {
+  height: 6px;
+  width: 6px;
+  border-radius: 100%;
+}
+.planner-entry {
+  border-left: 2px solid var(--accent);
+  padding-left: 10px;
+  overflow-wrap: anywhere;
+}
+.planner .row {
+  flex-wrap: wrap;
+}
+.planner .row input,
+.planner .row select {
+  width: auto;
+}
+@media (max-width: 850px) {
+  .planner-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

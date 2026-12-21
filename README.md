@@ -34,6 +34,14 @@ that you can correct, trim, reorder, reframe and export — running locally by d
 | Developer API: workspace API keys (read/write), quotas, request logs | Local, real (M9) |
 | Email (verification, invites), SSO, other social networks | **Not implemented** |
 
+## Recipes, brand kits and preferences
+
+Use a starter template or duplicate an existing preset to create a new recipe or brand kit. **History** lets editors reuse an earlier version as a new revision. **Use in project** preselects that preset. **Customize for this project** copies the recipe settings into the creation form without editing the shared recipe.
+
+The recipe planner estimates how many non-overlapping clips can fit into an example source. Brand kits preview captions against light or dark backgrounds in vertical, square and landscape formats. Guides, sample text and contrast checks are preview aids.
+
+**Settings → Preferences** controls personal recipe and brand kit defaults, new Studio timeline shape, export resolution and snapping. Defaults follow the latest active preset version. Preferences and favorites are scoped to your account and workspace in this browser. **Members** filters by name, email and role. **Usage** downloads the currently displayed history rows as a CSV.
+
 ## Multi-clip editing in Studio
 
 Studio defaults to high-quality 1080p at a target of 20 Mbps. Use the resolution menu for 720p (8 Mbps), 1440p (32 Mbps) or 2160p (60 Mbps). Frames are encoded at 30 fps with 48 kHz stereo. Actual bitrate depends on the footage and encoder. For best results, import original media or full-quality exports. Enlarging a preview cannot recover missing detail.
@@ -42,7 +50,7 @@ Open **Studio** in the sidebar with an editor account. Drop videos and still ima
 
 Drag clips to reorder them. Use the playhead and **Split** to isolate a section, then adjust its trim, volume, speed, framing, title or filter. A separate music track plays from the beginning. Space toggles playback, S splits, and the arrow keys step through the sequence at 30 fps.
 
-Click **+** above a cut in the main track to add **Fade**, **Zoom**, **Slide** or **Blur**. Drag either end of the transition or use the duration slider, then choose **Preview cut**. Each transition overlaps both clips and crossfades their audio, shortening the sequence by the overlap. Durations use 30 fps increments up to five seconds or half the shorter clip, whichever is less. Independent layers and music keep their timeline positions.
+Click **+** above a cut in the main track to add **Fade**, **Zoom**, **Slide**, **Blur**, **Glitch**, **Whip pan**, **Light leak** or **Film burn**. Drag either end of the transition or use the duration slider, then choose **Preview cut**. Each transition overlaps both clips and crossfades their audio, shortening the sequence by the overlap. Durations use 30 fps increments up to five seconds or half the shorter clip, whichever is less. Independent layers and music keep their timeline positions.
 
 Choose **＋ Layer** to stack videos or images at the playhead, or drop files onto the dashed timeline row at the desired start time. **Import as layer** works with workspace media. Each layer has its own row. Drag it sideways to move, vertically to change the stack, and drag either edge to trim. The top row appears in front. Drag the layer on the preview to position it and use its corner handle to resize. The inspector includes exact timing, opacity and independent video volume. Layers can cross cuts or extend beyond the main track, where the background is black.
 
@@ -65,7 +73,21 @@ Import one or more audio files, insert a synthesized effect or record a voiceove
 
 The clip and layer audio controls include EQ presets. **Enhance voice** applies the voice clarity EQ and a noise gate to reduce background sound in pauses. Music ducking uses measured peaks from audible clips and enabled tracks, so loud non-speech sounds may also trigger it. Inserted effects are excluded by default. Keep the combined volume below clipping.
 
-Studio stores one draft per account and workspace in this browser's IndexedDB. Wait for **Saved in this browser** before closing the tab. Clearing site data removes the draft. **New edit** replaces it. Export downloads an MP4 directly to the device and does not add a server export. Use Chrome or Edge on localhost or HTTPS with H.264 encoding support. Long projects can exceed browser memory or storage limits.
+From **Exports**, choose **Edit in Studio** to open the finished MP4 without uploading it again. Each export has a separate browser draft. Reopening it resumes your edits. **Reset to original** reloads the finished MP4. Captions burned into the picture are part of the video. Use the original clip editor to change those captions.
+
+Choose **Prepare for YouTube** to render your current timeline and automatically upload the new MP4 to your workspace. Connect a channel if needed, review the video after validation, and save a publishing draft. A publisher must approve the post and choose when to publish. The uploaded copy follows workspace source retention. Publish before the displayed expiry. This action leaves the original export unchanged.
+
+Studio also stores a general draft per account and workspace in this browser's IndexedDB. Wait for **Saved in this browser** before closing the tab. Clearing site data removes the draft. **Clear timeline** saves a checkpoint before resetting the current sequence. Export downloads an MP4 directly to the device and does not add a server export. Use Chrome or Edge on localhost or HTTPS with H.264 encoding support. Long projects can exceed browser memory or storage limits.
+
+### More Studio tools
+
+- **Projects & history** saves projects, copies, folder labels and favorites per account and workspace on this device. Recent versions include the first populated timeline and up to one automatic checkpoint per minute of editing. **Save checkpoint** creates a manual version. Restoring saves the current state first. The latest ten checkpoints are retained. Clearing browser storage removes local projects, media and history.
+- **Batch export** queues an MP4 snapshot for each selected ratio. Keep Studio open while rendering and download each result from the queue. Switching Studio projects keeps the queue running. Leaving Studio or refreshing discards queued jobs and downloads. Check framing for each aspect ratio.
+- **Keyboard shortcuts** remaps split, freeze, keyframe, marker and duplicate. Select a layer row to lock it, hide its picture or mute its audio independently. Select an existing key and choose **Custom Bézier** to adjust the timing curve to the next key.
+- **Picture** supports 3D .cube files with a 0–1 domain and 2–65 samples per axis. Stabilization estimates camera translation within the selected trim and crops in 12%. It works best on mild shake with textured backgrounds. Reapply after extending the source trim. **Blur background** fills the empty space around fitted clips.
+- **Text** accepts custom title fonts. Drag intro and outro cards to the timeline drop row, or click to place at the start or end. The cards are editable three-second clips. Stickers enter and exit with animation. GIFs loop for the image duration in browsers with ImageDecoder. Each GIF is limited to 1,000 frames and 32 million total decoded pixels.
+- **Subtitles** imports SRT and WebVTT cues or creates timed text manually. Highlighting divides each cue evenly among its words. **Watermark** adds a text label across the entire sequence. With music loaded, **Music & beats** adds an amplitude visualizer and detects onsets for timeline markers. Snap layer starts and edges to markers. These controls follow project time, so check timing after moving main clips.
+- The **Publishing calendar** displays scheduled and published YouTube entries from the latest 50 tasks. Personal YouTube, Instagram and TikTok plans live only in this browser, in local device time. They never initiate an upload. Use the existing approval and scheduling flow for actual YouTube posts.
 
 ## Layout
 

@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, fmtBytes, fmtDuration, getOrg, newKey } from "@/lib/api";
+import {readPreferences,pickVersion} from "@/lib/preferences";
 import { useSession } from "@/lib/session";
 import { type BrandStyle, CaptionSample, DEFAULT_RECIPE, describeRecipe, type PresetItem, type RecipeParams, usePresetList } from "@/lib/presets";
 import { RecipeFields, recipeProblem } from "@/lib/recipeFields";
@@ -27,7 +28,7 @@ const parseTime = (s: string): number | null => {
 
 export default function CreatePage() {
   const router = useRouter();
-  const { me, canEdit } = useSession();
+  const { me, org,canEdit } = useSession();
   const [file, setFile] = useState<File | null>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [assetId, setAssetId] = useState<string | null>(null);
@@ -41,6 +42,17 @@ export default function CreatePage() {
   const [recipeId, setRecipeId] = useState<string>(""); // "" = custom settings
   const [custom, setCustom] = useState<RecipeParams>(DEFAULT_RECIPE);
   const [kitId, setKitId] = useState<string>("");
+  const [loaded,setLoaded]=useState(false);
+ const [notice,setNotice]=useState("");
+ useEffect(()=>{
+ if(!recipes||!kits||loaded)return;
+ const prefs=readPreferences(me.user.id+":"+org.id),q=new URLSearchParams(location.search);
+ const recipe=q.get("recipe")??prefs.params,brand=q.get("brand")??prefs.style;
+ const a=pickVersion(recipes,recipe),b=pickVersion(kits,brand);
+ setRecipeId(a);setKitId(b);
+ if((recipe&&!a)||(brand&&!b))setNotice("A selected preset is unavailable. Review the settings before creating your project.");
+ setLoaded(true)
+ },[recipes,kits,loaded,me.user.id,org.id]);
   const [usage, setUsage] = useState<{ available: number; estimate: { units: number } | null } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const limits = me.limits;
@@ -113,7 +125,7 @@ export default function CreatePage() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!asset) return;
+    if (!asset||!loaded||submitting) return;
     const startUs = range.start ? parseTime(range.start) : 0;
     const endUs = range.end ? parseTime(range.end) : asset.duration_us;
     if (startUs === null || endUs === null) return setError("Use times like 1:30 or 0:01:30.");
@@ -233,6 +245,8 @@ export default function CreatePage() {
 
       <form className="card stack" aria-labelledby="s2" onSubmit={submit}>
         <h2 id="s2">2. Settings</h2>
+        {notice&&<p role="status" className="alert info">{notice}</p>}
+        <fieldset disabled={!loaded||submitting} className="stack" style={{border:0,padding:0,margin:0,minWidth:0}}>
         <label>
           Recipe <span className="hint">Saved settings, or choose your own</span>
           <select value={recipeId} onChange={(e) => setRecipeId(e.target.value)}>
@@ -245,9 +259,9 @@ export default function CreatePage() {
           </select>
         </label>
         {recipeId ? (
-          <p className="sub" style={{ margin: 0 }}>
+          <div className="row"><p className="sub" style={{ margin: 0 }}>
             {describeRecipe((recipes ?? []).find((r) => r.id === recipeId)?.params ?? DEFAULT_RECIPE)}
-          </p>
+          </p><button className="btn small" type="button" onClick={()=>{setCustom(recipes?.find(r=>r.id===recipeId)?.params??DEFAULT_RECIPE);setRecipeId("")}}>Customize for this project</button></div>
         ) : (
           <RecipeFields value={custom} onChange={setCustom} disabled={submitting} />
         )}
@@ -261,7 +275,8 @@ export default function CreatePage() {
             <input value={range.end} placeholder="End of video" onChange={(e) => setRange({ ...range, end: e.target.value })} />
           </label>
         </div>
-        <BrandPicker kits={kits} value={kitId} onChange={setKitId} />
+        <BrandPicker aspect={recipes?.find(r=>r.id===recipeId)?.params?.aspect??custom.aspect} kits={kits} value={kitId} onChange={setKitId} />
+        </fieldset>
         {plan && span && span > plan.max_source_minutes * 60_000_000 && (
           <div className="alert bad" aria-live="polite">
             The {plan.plan} plan processes up to {plan.max_source_minutes} minutes per project. Choose a shorter range with &ldquo;Process from/until&rdquo;
@@ -280,7 +295,7 @@ export default function CreatePage() {
           </div>
         )}
         <div className="row">
-          <button className="btn primary" type="submit" disabled={asset?.state !== "READY" || submitting}>
+          <button className="btn primary" type="submit" disabled={!loaded||asset?.state !== "READY" || submitting}>
             {submitting ? "Creating…" : "Create project"}
           </button>
           {asset?.state !== "READY" && <span className="sub">Available once the video is uploaded and checked.</span>}
@@ -290,7 +305,7 @@ export default function CreatePage() {
   );
 }
 
-function BrandPicker({ kits, value, onChange }: { kits: PresetItem<BrandStyle>[] | null; value: string; onChange: (id: string) => void }) {
+function BrandPicker({ kits, value, onChange,aspect }: { aspect:RecipeParams["aspect"];kits: PresetItem<BrandStyle>[] | null; value: string; onChange: (id: string) => void }) {
   const kit = kits?.find((k) => k.id === value);
   return (
     <div className="row" style={{ alignItems: "start" }}>
@@ -305,7 +320,7 @@ function BrandPicker({ kits, value, onChange }: { kits: PresetItem<BrandStyle>[]
           ))}
         </select>
       </label>
-      {kit?.style && <CaptionSample style={kit.style.caption} enabled={kit.style.captions_enabled} />}
+      {kit?.style && <CaptionSample aspect={aspect} style={kit.style.caption} enabled={kit.style.captions_enabled} />}
     </div>
   );
 }

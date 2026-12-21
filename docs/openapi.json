@@ -4348,12 +4348,15 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
-                  "export_id",
                   "account_id",
                   "title",
                   "privacy"
                 ],
                 "properties": {
+                  "asset_id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F-]{36}$"
+                  },
                   "export_id": {
                     "type": "string",
                     "pattern": "^[0-9a-fA-F-]{36}$"

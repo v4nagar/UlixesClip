@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, fmtDuration, setOrg } from "@/lib/api";
+import {PreferencesTab} from "./Preferences";
+import {csvRow,download} from "@/lib/preferences";
 import { useSession } from "@/lib/session";
 
 type Role = "owner" | "admin" | "editor" | "viewer";
@@ -44,9 +46,9 @@ interface Billing {
   subscriptions: Array<{ id_suffix: string; status: string; plan_id: string | null; current_period_end: string | null; cancel_at_period_end: boolean; reconciled_at: string }>;
   has_customer: boolean;
 }
-type Tab = "workspace" | "members" | "usage" | "billing" | "api-keys";
-const TABS: Tab[] = ["workspace", "members", "usage", "billing", "api-keys"];
-const TAB_LABEL: Record<Tab, string> = { workspace: "workspace", members: "members", usage: "usage", billing: "billing", "api-keys": "API keys" };
+type Tab = "preferences" | "workspace" | "members" | "usage" | "billing" | "api-keys";
+const TABS: Tab[] = ["workspace","preferences", "members", "usage", "billing", "api-keys"];
+const TAB_LABEL: Record<Tab, string> = { preferences:"preferences",workspace: "workspace", members: "members", usage: "usage", billing: "billing", "api-keys": "API keys" };
 interface ApiKey {
   id: string;
   name: string;
@@ -95,15 +97,16 @@ export default function SettingsPage() {
           {sessionOrg.name} · you are {sessionOrg.role}
         </p>
       </div>
-      <div className="tabs" role="tablist" style={{ maxWidth: 680 }}>
+      <div className="tabs" role="tablist" style={{ maxWidth: 850,flexWrap:"wrap" }}>
         {TABS.map((t) => (
-          <button key={t} className="btn" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
+          <button key={t} className="btn" role="tab" aria-selected={tab === t} onClick={() => {setTab(t);const url=new URL(location.href);url.searchParams.set("tab",t);history.replaceState(null,"",url)}}>
             {TAB_LABEL[t][0]!.toUpperCase() + TAB_LABEL[t].slice(1)}
           </button>
         ))}
       </div>
       {error && <div className="alert bad">{error}</div>}
       {tab === "workspace" && org && <WorkspaceTab org={org} isAdmin={isAdmin} onSaved={setOrgState} />}
+      {tab==="preferences"&&<PreferencesTab/>}
       {tab === "members" && <MembersTab myId={me.user.id} myRole={sessionOrg.role} />}
       {tab === "usage" && <UsageTab />}
       {tab === "billing" && <BillingTab isOwner={sessionOrg.role === "owner"} />}
@@ -166,12 +169,15 @@ function WorkspaceTab({ org, isAdmin, onSaved }: { org: Org; isAdmin: boolean; o
 }
 
 function MembersTab({ myId, myRole }: { myId: string; myRole: Role }) {
+  const [query,setQuery]=useState("");
+  const [filter,setFilter]=useState("");
   const [members, setMembers] = useState<Member[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<Role>("editor");
   const [busy, setBusy] = useState(false);
   const isAdmin = RANK[myRole] >= RANK.admin;
+  const shown=(members??[]).filter(m=>(!filter||m.role===filter)&&(m.email+" "+m.display_name).toLowerCase().includes(query.trim().toLowerCase()));
   const assignable = (["viewer", "editor", "admin", "owner"] as Role[]).filter((r) => r !== "owner" || myRole === "owner");
 
   const load = useCallback(async () => {
@@ -255,6 +261,7 @@ function MembersTab({ myId, myRole }: { myId: string; myRole: Role }) {
           {error}
         </div>
       )}
+      <div className="row"><input type="search" style={{flex:"1 1 200px"}} placeholder="Search name or email" aria-label="Search members" value={query} onChange={e=>setQuery(e.target.value)}/><select style={{width:"auto"}} aria-label="Filter members by role" value={filter} onChange={e=>setFilter(e.target.value)}><option value="">All roles</option>{Object.keys(RANK).map(k=><option key={k}>{k}</option>)}</select><span className="sub">{shown.length} of {members?.length??0}</span></div>
       <div className="card" style={{ padding: 0, overflowX: "auto" }}>
         <table className="table">
           <thead>
@@ -265,7 +272,8 @@ function MembersTab({ myId, myRole }: { myId: string; myRole: Role }) {
             </tr>
           </thead>
           <tbody>
-            {(members ?? []).map((m) => {
+            {members&&!shown.length&&<tr><td colSpan={3}>No matching members.</td></tr>}
+            {shown.map((m) => {
               const self = m.id === myId;
               // Admins manage everyone except owners; only owners change ownership.
               const canManage = isAdmin && !self && (m.role !== "owner" || myRole === "owner");
@@ -344,6 +352,7 @@ function MembersTab({ myId, myRole }: { myId: string; myRole: Role }) {
 }
 
 function UsageTab() {
+  const [state,setState]=useState("");
   const [u, setU] = useState<Usage | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -353,6 +362,7 @@ function UsageTab() {
   }, []);
   if (error) return <div className="alert bad">{error}</div>;
   if (!u) return <p className="sub">Loading…</p>;
+  const rows=u.history.filter(h=>!state||state===h.state);
   const live = u.grants.filter((g) => !g.expired && g.remaining > 0);
   return (
     <div className="stack">
@@ -410,9 +420,11 @@ function UsageTab() {
       </section>
 
       <section className="card stack" style={{ padding: 0 }}>
-        <h2 style={{ padding: "16px 16px 0" }}>History</h2>
-        {u.history.length === 0 ? (
-          <div className="empty">No processing yet.</div>
+        <div className="row" style={{padding:"16px 16px 0"}}><h2 style={{margin:0,marginRight:"auto"}}>History</h2>
+ <select aria-label="Filter usage" style={{width:"auto"}} value={state} onChange={e=>setState(e.target.value)}><option value="">All statuses</option>{Object.entries(STATE_LABEL).map(([k,label])=><option key={k} value={k}>{label}</option>)}</select>
+ <button className="btn small" disabled={!rows.length} onClick={()=>download("usage.csv","\uFEFF"+["Project,Duration (seconds),Units,Status,Time (UTC)",...rows.map(h=>csvRow([h.project_title??"Deleted project",h.duration_us===null?"":h.duration_us/1000000,h.quantity,STATE_LABEL[h.state],new Date(h.resolved_at??h.created_at).toISOString()]))].join("\r\n"),"text/csv;charset=utf-8")}>Download CSV ({rows.length})</button></div>
+        {!rows.length ? (
+          <div className="empty">{state?"No matching entries.":"No processing yet."}</div>
         ) : (
           <div style={{ overflowX: "auto" }}>
             <table className="table">
@@ -426,7 +438,7 @@ function UsageTab() {
                 </tr>
               </thead>
               <tbody>
-                {u.history.map((h) => (
+                {rows.map((h) => (
                   <tr key={h.id}>
                     <td style={{ overflowWrap: "anywhere" }}>
                       {h.project_title ? <a href={`/app/projects/${h.resource_id}`}>{h.project_title}</a> : <span className="sub">Deleted project</span>}

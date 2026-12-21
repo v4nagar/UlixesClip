@@ -2,6 +2,8 @@ import { adjustPicture, matte } from "./compositing";
 import { compositor, type ClipFrame } from "./transitions";
 import { animatedPose } from "./layerMotion";
 import { gate, warmAudio, eqChain, musicGain, type EqPreset } from "./audio";
+import { gifFrame, loadGif } from "./gif";
+import { decorate, soundtrack } from "./decorations";
 import { drawProgress } from "./graphics";
 import {
   ALL_FORMATS,
@@ -128,6 +130,8 @@ export async function render(d: Draft, resolution: Resolution, signal: AbortSign
     if (music && !song) throw Error("No audio track in the music file.");
     const musicStart = (await song?.getFirstTimestamp()) ?? 0;
     await warmAudio(d);
+    const visualization = await soundtrack(d);
+    await Promise.all([...d.clips, ...layers].map((c) => loadGif(c.file)));
     await output.start();
     for (let k = 1; k < cuts.length; k++) {
       const begin = cuts[k - 1],
@@ -202,8 +206,11 @@ export async function render(d: Draft, resolution: Resolution, signal: AbortSign
             composite(frames, frame / fps);
             adjustPicture(canvas, d, frame / fps);
             for (const { item, media, iter } of readers) {
-              if ("at" in item && !item.audioOnly && !item.adjustment) {
-                const src = media.image || (await iter?.next())?.value?.canvas;
+              if ("at" in item && !item.hidden && !item.audioOnly && !item.adjustment) {
+                const src =
+                  gifFrame(item.file, item.start + (frame / fps - item.at) * item.speed) ||
+                  media.image ||
+                  (await iter?.next())?.value?.canvas;
                 if (!src) continue;
                 const pose = animatedPose(item, frame / fps, canvas.width, canvas.height);
                 const r = layerRect({ ...item, ...pose }, canvas.width, canvas.height);
@@ -223,6 +230,7 @@ export async function render(d: Draft, resolution: Resolution, signal: AbortSign
               }
             }
             drawProgress(g, canvas.width, canvas.height, d, frame / fps, length);
+            decorate(g, d, frame / fps, visualization);
             await video.add(frame / fps, 1 / fps);
             if (frame % 5 === 0) progress(Math.min(99, Math.floor((frame / fps / length) * 100)));
           }

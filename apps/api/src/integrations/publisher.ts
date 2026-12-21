@@ -25,7 +25,8 @@ interface Task {
   id: string;
   state: string;
   account_id: string;
-  export_id: string;
+  export_id: string | null;
+  asset_id: string | null;
   metadata: { title: string; description: string; privacy: string };
   upload_session: string | null;
   upload_bytes: number | null;
@@ -49,7 +50,7 @@ export function plog(t: { id: string } | string, job: { id: string; attempt: num
 
 export async function runPublishJob(sql: Sql, cfg: Config, storage: ObjectStorage, google: GoogleClient, job: Job): Promise<string> {
   const [t] = await sql<Task[]>`
-    SELECT organization_id, id, state, account_id, export_id, metadata, upload_session, upload_bytes::int AS upload_bytes,
+    SELECT organization_id, id, state, account_id, asset_id, export_id, metadata, upload_session, upload_bytes::int AS upload_bytes,
            upload_acked::int AS upload_acked, final_chunk_sent, external_id, poll_count
     FROM publish_tasks WHERE organization_id = ${job.organization_id} AND id = ${job.resource_id}`;
   if (!t || !ACTIVE.has(t.state)) {
@@ -64,10 +65,11 @@ export async function runPublishJob(sql: Sql, cfg: Config, storage: ObjectStorag
   try {
     if (!t.external_id) {
       const [e] = await sql<{ object_key: string | null; deleted_at: Date | null; state: string }[]>`
-        SELECT object_key, deleted_at, state FROM exports WHERE organization_id = ${t.organization_id} AND id = ${t.export_id}`;
+        SELECT object_key, deleted_at, state FROM exports WHERE organization_id = ${t.organization_id} AND id = ${t.export_id}
+        UNION ALL SELECT object_key, deleted_at, state FROM assets WHERE organization_id = ${t.organization_id} AND id = ${t.asset_id}`;
       if (!e || e.deleted_at || e.state !== "READY" || !e.object_key) {
         if (!t.final_chunk_sent) {
-          await set({ state: "CANCELED", last_error: sql.json({ code: "publish.export_gone", message: "The export was deleted before it was uploaded." }) });
+          await set({ state: "CANCELED", last_error: sql.json({ code: "publish.export_gone", message: "The video was deleted before it was uploaded." }) });
           await finish(sql, job, "SUCCEEDED", { state: "CANCELED" });
           return "CANCELED";
         }
@@ -202,7 +204,7 @@ async function upload(
       offset = s.stored;
     }
   }
-  if (!objectKey) throw new UnknownResult("The export was deleted while its upload was in progress; check the channel.");
+  if (!objectKey) throw new UnknownResult("The video was deleted while its upload was in progress; check the channel.");
   const fh = await storage.openReader(objectKey);
   try {
     if (!session) {

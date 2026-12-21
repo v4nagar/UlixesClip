@@ -3,6 +3,8 @@ import { adjustLayer, duration, layout, type Draft, type MediaLayer, type Shot }
 export const styleGroups = {
   color: [
     "look",
+    "lut",
+    "backdrop",
     "brightness",
     "contrast",
     "saturation",
@@ -17,8 +19,19 @@ export const styleGroups = {
     "fade",
     "background",
   ],
-  text: ["color", "size", "position", "font", "titleBox", "outline", "outlineColor", "shadow", "titleAnim"],
-  audio: ["volume", "eq","noiseGate", "fadeIn", "fadeOut"],
+  text: [
+    "color",
+    "size",
+    "position",
+    "font",
+    "customFont",
+    "titleBox",
+    "outline",
+    "outlineColor",
+    "shadow",
+    "titleAnim",
+  ],
+  audio: ["volume", "eq", "noiseGate", "fadeIn", "fadeOut"],
 } as const satisfies Record<string, readonly (keyof Shot)[]>;
 export type Style = Partial<Shot>;
 export function pickStyle(c: Shot, groups: (keyof typeof styleGroups)[] = ["color", "text", "audio"]): Style {
@@ -42,7 +55,8 @@ export function nextPoint(points: number[], t: number, dir: 1 | -1) {
 }
 export function nearest(points: number[], t: number, tolerance: number) {
   let best: number | undefined;
-  for (const p of points) if (Math.abs(p - t) <= tolerance && (best === undefined || Math.abs(p - t) < Math.abs(best - t))) best = p;
+  for (const p of points)
+    if (Math.abs(p - t) <= tolerance && (best === undefined || Math.abs(p - t) < Math.abs(best - t))) best = p;
   return best;
 }
 // Drag a layer by `delta`, then pull the edge being dragged onto the closest snap point.

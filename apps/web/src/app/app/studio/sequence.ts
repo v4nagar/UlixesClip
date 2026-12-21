@@ -1,3 +1,5 @@
+import { gifFrame, loadGif } from "./gif";
+import { applyCube, offsetAt } from "./picture";
 import { applyGrade, gradeFilter, type Grade } from "./grade";
 import { titleReveal, type Graphic, type ProgressBar, type TitleAnimation } from "./graphics";
 import type { EqPreset } from "./audio";
@@ -12,9 +14,13 @@ export function exportSettings(ratio: keyof typeof ratios, resolution: Resolutio
     bitrate: profiles[resolution] * 1_000_000,
   };
 }
-export type TransitionKind = "fade" | "slide" | "zoom" | "blur";
+export type TransitionKind = "glitch" | "whip" | "leak" | "burn" | "fade" | "slide" | "zoom" | "blur";
 export type Transition = { to: string; kind: TransitionKind; seconds: number };
 export type Shot = Grade & {
+  lut?: import("./picture").Cube;
+  stabilization?: import("./picture").Correction[];
+  backdrop?: boolean;
+  customFont?: File;
   endSpeed?: number;
   reverse?: boolean;
   noiseGate?: number;
@@ -62,6 +68,8 @@ export type Shot = Grade & {
   fade: number;
 };
 export type MediaLayer = {
+  locked?: boolean;
+  hidden?: boolean;
   audioOnly?: boolean;
   eq?: EqPreset;
   noiseGate?: number;
@@ -93,6 +101,12 @@ export type MediaLayer = {
   muted: boolean;
 };
 export type Draft = {
+  folder?: string;
+  favorite?: boolean;
+  captions?: import("./decorations").Cue[];
+  captionStyle?: "pulse" | "karaoke" | "box";
+  watermark?: { text: string; color: string; opacity: number; x: number; y: number; size: number };
+  visualizer?: "bars" | "line";
   name: string;
   ratio: keyof typeof ratios;
   clips: Shot[];
@@ -262,6 +276,7 @@ export function clock(t: number) {
 }
 
 export async function inspect(file: File): Promise<Shot> {
+  await loadGif(file);
   const image = file.type.startsWith("image/");
   const media = image ? new Image() : document.createElement("video");
   const url = URL.createObjectURL(file);
@@ -337,11 +352,13 @@ export function paint(
   const ctx = canvas.getContext("2d")!,
     w = canvas.width,
     h = canvas.height;
+  src = gifFrame(c.file, sourceTime(c, t)) ?? src;
   const sw = src instanceof HTMLVideoElement ? src.videoWidth : src.width,
     sh = src instanceof HTMLVideoElement ? src.videoHeight : src.height;
   if (!sw || !sh) return;
   const frame = framing(c, t);
-  const scale = pictureScale(c, w, h, sw, sh) * frame.zoom;
+  const correction = offsetAt(c.stabilization, sourceTime(c, t));
+  const scale = (correction ? 1.12 : 1) * pictureScale(c, w, h, sw, sh) * frame.zoom;
   const sideways = (c.rotation ?? 0) % 180 !== 0;
   const dw = (sideways ? sh : sw) * scale,
     dh = (sideways ? sw : sh) * scale;
@@ -354,10 +371,20 @@ export function paint(
     ctx.fillStyle = c.background;
     ctx.fillRect(0, 0, w, h);
   }
+  if (c.backdrop) {
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.rotate(((c.rotation ?? 0) * Math.PI) / 180);
+    const fill = pictureScale({ ...c, fit: "cover" }, w, h, sw, sh) * 1.15;
+    ctx.filter = "blur(" + Math.round(Math.min(w, h) * 0.035) + "px) brightness(.75)";
+    ctx.drawImage(src, (-sw * fill) / 2, (-sh * fill) / 2, sw * fill, sh * fill);
+    ctx.restore();
+  }
   ctx.save();
   ctx.translate((w - dw) * frame.x + dw / 2, (h - dh) * frame.y + dh / 2);
   if (c.mirror) ctx.scale(-1, 1);
   ctx.rotate(((c.rotation ?? 0) * Math.PI) / 180);
+  if (correction) ctx.translate(correction.x * sw * scale, correction.y * sh * scale);
   const filters = [looks[c.look] === "none" ? "" : looks[c.look]];
   if (c.brightness !== undefined) filters.push("brightness(" + c.brightness + ")");
   if (c.contrast !== undefined) filters.push("contrast(" + c.contrast + ")");
@@ -366,6 +393,7 @@ export function paint(
   ctx.filter = filters.join(" ").trim() || "none";
   ctx.drawImage(src, (-sw * scale) / 2, (-sh * scale) / 2, sw * scale, sh * scale);
   ctx.restore();
+  if (c.lut) applyCube(ctx, w, h, c.lut);
   applyGrade(ctx, w, h, c, Math.round(t * 30) + 1);
   if (c.overlay && overlay) {
     const o = c.overlay;
@@ -417,18 +445,76 @@ export function paint(
   ctx.restore();
 }
 
-export async function draftStore(key: string, value?: Draft): Promise<Draft | undefined> {
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+function openDrafts() {
+  return new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open("ulixes-studio", 1);
     req.onupgradeneeded = () => req.result.createObjectStore("drafts");
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+
+export type ProjectInfo = {
+  key: string;
+  name: string;
+  folder: string;
+  favorite: boolean;
+  time: number;
+  versions: number[];
+};
+export async function listProjects(scope: string) {
+  const db = await openDrafts();
+  try {
+    const prefix = "catalog:" + scope;
+    return await new Promise<ProjectInfo[]>((resolve, reject) => {
+      const req = db
+        .transaction("drafts")
+        .objectStore("drafts")
+        .getAll(IDBKeyRange.bound(prefix, prefix + "\uffff"));
+      req.onsuccess = () =>
+        resolve(
+          req.result.filter((p) => p.key === scope || p.key.startsWith(scope + ":")).sort((a, b) => b.time - a.time),
+        );
+      req.onerror = () => reject(req.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+export const versionKey = (key: string, time: number) => "version:" + key + ":" + time;
+export async function draftStore(key: string, value?: Draft, checkpoint = false): Promise<Draft | undefined> {
+  const db = await openDrafts();
   try {
     return await new Promise<Draft | undefined>((resolve, reject) => {
       const tx = db.transaction("drafts", value ? "readwrite" : "readonly");
       const store = tx.objectStore("drafts");
-      const req = value ? store.put(value, key) : store.get(key);
+      const req = value ? store.get("catalog:" + key) : store.get(key);
+      if (value)
+        req.onsuccess = () => {
+          const prev = req.result as ProjectInfo | undefined;
+          const time = Date.now(),
+            versions = prev?.versions ?? [];
+          if (
+            checkpoint ||
+            ((value.clips.length || value.layers?.length) && (!versions.length || time - versions[0] >= 60000))
+          ) {
+            if (versions[0] !== time) versions.unshift(time);
+            store.put(value, versionKey(key, time));
+            while (versions.length > 10) store.delete(versionKey(key, versions.pop()!));
+          }
+          store.put(value, key);
+          store.put(
+            {
+              key,
+              name: value.name,
+              folder: value.folder ?? "",
+              favorite: !!value.favorite,
+              time,
+              versions,
+            } satisfies ProjectInfo,
+            "catalog:" + key,
+          );
+        };
       tx.oncomplete = () => resolve(value ? undefined : req.result);
       tx.onabort = () => reject(tx.error);
     });

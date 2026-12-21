@@ -54,8 +54,9 @@ export default function ExportsPage() {
     <div className="stack">
       <div>
         <h1>Exports</h1>
-        <p className="sub">Every export in this workspace, newest first. Download links are fresh each time this page loads.</p>
+        <p className="sub">Open a finished video in Studio to edit a copy. Your original export stays here.</p>
       </div>
+      {canEdit && <div className="row"><Link className="btn" href="/app/studio">Edit a local video in Studio</Link></div>}
       {restricted && <div className="alert info">This workspace doesn't allow viewers to download exports. Ask an admin if you need a file.</div>}
       {error && <div className="alert bad">{error}</div>}
       <div className="card" style={{ padding: 0, overflowX: "auto" }}>
@@ -75,7 +76,7 @@ export default function ExportsPage() {
                 <th>Status</th>
                 <th className="hide-sm">Length</th>
                 <th className="hide-sm">Created</th>
-                <th>Files</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -113,9 +114,10 @@ export default function ExportsPage() {
                           </a>
                         )}
                         {canEdit && e.state === "READY" && (
-                          <Link className="btn small" href={`/app/publishing?export=${e.id}`}>
-                            Publish
-                          </Link>
+                          <>
+                            <Link className="btn small primary" href={`/app/studio?export=${e.id}`}>Edit in Studio</Link>
+                            <Link className="btn small" href={`/app/publishing?export=${e.id}`}>Publish to YouTube</Link>
+                          </>
                         )}
                       </div>
                     ) : e.download_restricted ? (

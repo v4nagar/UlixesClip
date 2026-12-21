@@ -117,8 +117,10 @@ export function AudioTracks({
   fail,
   pause,
   locked = false,
+  recording,
 }: {
   locked?: boolean;
+  recording?: (active: boolean) => void;
   time: number;
   add: (tracks: MediaLayer[]) => void;
   fail: (s: string) => void;
@@ -128,6 +130,9 @@ export function AudioTracks({
   const recorder = useRef<MediaRecorder | null>(null);
   const live = useRef(false);
   const [state, setState] = useState("");
+  useEffect(() => {
+    recording?.(!!state);
+  }, [state, recording]);
   const [sound, setSound] = useState(sounds[0]);
   useEffect(() => {
     live.current = true;

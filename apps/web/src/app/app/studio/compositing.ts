@@ -2,7 +2,7 @@ import { activeAt, looks, type Draft, type MediaLayer } from "./sequence";
 
 export function adjustPicture(canvas: HTMLCanvasElement, d: Draft, t: number) {
   const filters = d.layers
-    ?.filter((l) => l.adjustment && activeAt(l, t))
+    ?.filter((l) => !l.hidden && l.adjustment && activeAt(l, t))
     .map((l) => looks[l.adjustment!])
     .filter((f) => f && f !== "none");
   if (!filters?.length) return;

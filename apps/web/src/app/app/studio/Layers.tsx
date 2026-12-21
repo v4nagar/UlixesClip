@@ -2,12 +2,14 @@ import { route } from "./Monitor";
 import { gate } from "./audio";
 import { Wave } from "./Wave";
 import { ChannelTools } from "./AudioTracks";
+import { gifFrame } from "./gif";
 import { matte } from "./compositing";
 import { looks } from "./sequence";
 import { AnimationControls, AnimationLane } from "./LayerAnimations";
 import { animatedPose } from "./layerMotion";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import {
+  defaultCurve,
   changeTransform,
   editTime,
   keyAt,
@@ -74,7 +76,7 @@ export function PreviewLayer({
   const image = useRef<HTMLImageElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const sound = useRef<ReturnType<typeof route>>(null);
-  const keyed = !!(l.mask || l.chroma);
+  const keyed = !!(l.mask || l.chroma || l.file.type === "image/gif");
   useEffect(() => {
     if (!src || !video.current) return;
     sound.current = route(video.current);
@@ -90,7 +92,7 @@ export function PreviewLayer({
     function redraw() {
       if (!target || !el) return;
       if (el instanceof HTMLVideoElement ? el.readyState >= 2 : el.complete && el.naturalWidth)
-        matte(target, el, l, 1080);
+        matte(target, gifFrame(l.file, l.start + (time - l.at) * l.speed) ?? el, l, 1080);
     }
     redraw();
     el.addEventListener("load", redraw);
@@ -137,7 +139,7 @@ export function PreviewLayer({
   return (
     <div
       className="floating-media"
-      hidden={l.audioOnly}
+      hidden={l.audioOnly || l.hidden}
       data-selected={selected}
       style={{
         transform: "rotate(" + pose.rotation + "deg)",
@@ -145,7 +147,7 @@ export function PreviewLayer({
         top: (box.top / h) * 100 + "%",
         width: (box.width / w) * 100 + "%",
         height: (box.height / h) * 100 + "%",
-        pointerEvents: locked ? "none" : "auto",
+        pointerEvents: locked || l.locked ? "none" : "auto",
       }}
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => {
@@ -287,6 +289,10 @@ export function LayerRow({
           }}
           onPointerDown={(e) => {
             if (e.button !== 0) return;
+            if (l.locked) {
+              actions.select(l.id, l.at);
+              return;
+            }
             const mode = (e.target as HTMLElement).dataset.edge as Drag["mode"] | undefined;
             drag.current = capture(e, l, len, mode ?? "move");
             const r = e.currentTarget.getBoundingClientRect();
@@ -329,6 +335,8 @@ export function LayerRow({
           <i data-edge="left" title="Trim start" />
           {l.audioOnly ? <Wave c={l} /> : l.adjustment ? null : <img draggable={false} src={l.thumb} alt="" />}
           <span>
+            {l.locked ? "🔒 " : ""}
+            {l.hidden ? "Hidden · " : ""}
             {index + 1} · {l.adjustment ? "Adjustment · " + l.adjustment : l.file.name} · {duration(l).toFixed(2)}s
             {l.muted && !l.image ? " · Muted" : ""}
           </span>
@@ -514,7 +522,7 @@ export function LayerInspector({
               <button
                 className="key-toggle"
                 aria-pressed={!!current}
-                title="Toggle keyframe (K)"
+                title="Toggle keyframe"
                 onClick={() => actions.update(toggleKey(l, t), t)}
               >
                 {current ? "◆ Remove key" : "◇ Add key"}
@@ -557,6 +565,42 @@ export function LayerInspector({
                   ))}
                 </select>
               </label>
+            )}
+            {current?.ease === "bezier" && (
+              <>
+                <svg viewBox="0 0 110 110" width="100%" height="105" aria-label="Timing curve">
+                  <path d="M5 105 L105 5" stroke="currentColor" opacity=".25" />
+                  <path
+                    d={
+                      "M5 105 C" +
+                      (current.curve ?? defaultCurve).map((v, i) => 5 + 100 * (i % 2 ? 1 - v : v)).join(" ") +
+                      " 105 5"
+                    }
+                    fill="none"
+                    stroke="var(--hot)"
+                    strokeWidth="3"
+                  />
+                </svg>
+                <div className="pair">
+                  {(current.curve ?? defaultCurve).map((v, i) => (
+                    <label key={i}>
+                      {["X1", "Y1", "X2", "Y2"][i]} · {v.toFixed(2)}
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step=".01"
+                        value={v}
+                        onChange={(e) => {
+                          const curve = [...(current.curve ?? defaultCurve)];
+                          curve[i] = +e.target.value;
+                          patch({ keys: l.keys!.map((k) => (k === current ? { ...k, curve } : k)) });
+                        }}
+                      />
+                    </label>
+                  ))}
+                </div>
+              </>
             )}
             {!!l.keys?.length && <small>Changes at the playhead add or update a key automatically.</small>}
           </div>

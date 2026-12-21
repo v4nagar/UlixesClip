@@ -24,9 +24,9 @@ const uuid = { type: "string", pattern: "^[0-9a-fA-F-]{36}$" } as const;
 const idParams = { type: "object", required: ["id"], properties: { id: uuid } } as const;
 const PRIVACY = ["private", "unlisted", "public"] as const;
 
-const TASK_COLS = `t.id, t.export_id, t.clip_id, t.revision, t.account_id, t.metadata, t.state, t.approved_by, t.approved_at, t.scheduled_at,
+const TASK_COLS = `t.id, t.asset_id, t.export_id, t.clip_id, t.revision, t.account_id, t.metadata, t.state, t.approved_by, t.approved_at, t.scheduled_at,
   t.timezone, t.scheduled_local, t.upload_bytes, t.upload_acked, t.external_id, t.external_url, t.last_error, t.published_at, t.created_by,
-  t.created_at, t.updated_at, a.display_name AS account_name, a.status AS account_status, c.title AS clip_title`;
+  t.created_at, t.updated_at, a.display_name AS account_name, a.status AS account_status, COALESCE(c.title, m.original_filename) AS clip_title`;
 
 function requirePublisher(req: FastifyRequest) {
   if (!req.membership!.canPublish) throw forbidden("Publishing needs an owner or admin, or an editor with publishing permission.");
@@ -35,7 +35,7 @@ function requirePublisher(req: FastifyRequest) {
 async function lockTask(tx: TransactionSql, orgId: string, id: string) {
   const [t] = await tx`SELECT * FROM publish_tasks WHERE organization_id = ${orgId} AND id = ${id} FOR UPDATE`;
   if (!t) throw notFound("publish task");
-  return t as { id: string; state: string; account_id: string; external_id: string | null; scheduled_at: Date | null; final_chunk_sent: boolean };
+  return t as { asset_id: string | null; id: string; state: string; account_id: string; external_id: string | null; scheduled_at: Date | null; final_chunk_sent: boolean };
 }
 
 async function audit(tx: TransactionSql, orgId: string, actor: string, action: string, id: string, context: object = {}) {
@@ -160,7 +160,8 @@ export async function publishingRoutes(app: FastifyInstance, { sql, cfg }: Deps)
     const rows = await sql.unsafe(
       `SELECT ${TASK_COLS}, t.created_at::text AS cursor_t FROM publish_tasks t
        JOIN social_accounts a ON a.organization_id = t.organization_id AND a.id = t.account_id
-       JOIN clips c ON c.organization_id = t.organization_id AND c.id = t.clip_id
+       LEFT JOIN assets m ON m.organization_id = t.organization_id AND m.id = t.asset_id
+       LEFT JOIN clips c ON c.organization_id = t.organization_id AND c.id = t.clip_id
        WHERE t.organization_id = $1 AND ($2::timestamptz IS NULL OR (t.created_at, t.id) < ($2::timestamptz, $3::uuid))
        ORDER BY t.created_at DESC, t.id DESC LIMIT $4`,
       [orgId, cur?.t ?? null, cur?.id ?? null, limit + 1],
@@ -177,7 +178,8 @@ export async function publishingRoutes(app: FastifyInstance, { sql, cfg }: Deps)
     const [t] = await sql.unsafe(
       `SELECT ${TASK_COLS} FROM publish_tasks t
        JOIN social_accounts a ON a.organization_id = t.organization_id AND a.id = t.account_id
-       JOIN clips c ON c.organization_id = t.organization_id AND c.id = t.clip_id
+       LEFT JOIN assets m ON m.organization_id = t.organization_id AND m.id = t.asset_id
+       LEFT JOIN clips c ON c.organization_id = t.organization_id AND c.id = t.clip_id
        WHERE t.organization_id = $1 AND t.id = $2`,
       [req.membership!.orgId, req.params.id],
     );
@@ -185,7 +187,7 @@ export async function publishingRoutes(app: FastifyInstance, { sql, cfg }: Deps)
     return t;
   });
 
-  app.post<{ Body: { export_id: string; account_id: string; title: string; description?: string; privacy: (typeof PRIVACY)[number] } }>(
+  app.post<{ Body: { asset_id?: string; export_id?: string; account_id: string; title: string; description?: string; privacy: (typeof PRIVACY)[number] } }>(
     "/v1/publish-tasks",
     {
       preHandler: requireOrg(sql, "editor"),
@@ -193,8 +195,9 @@ export async function publishingRoutes(app: FastifyInstance, { sql, cfg }: Deps)
         body: {
           type: "object",
           additionalProperties: false,
-          required: ["export_id", "account_id", "title", "privacy"],
+          required: ["account_id", "title", "privacy"],
           properties: {
+            asset_id: uuid,
             export_id: uuid,
             account_id: uuid,
             // YouTube limits (videos resource): title ≤ 100 chars, description ≤ 5000; angle brackets are not allowed.
@@ -208,26 +211,30 @@ export async function publishingRoutes(app: FastifyInstance, { sql, cfg }: Deps)
     async (req, reply) => {
       const { orgId } = req.membership!;
       const b = req.body;
+      if (!!b.asset_id === !!b.export_id) throw invalid("publish.source", "Choose exactly one export or Studio video.");
       if (!b.title.trim()) throw invalid("publish.title", "Give the video a title.");
       const r = await withIdempotency(
         sql,
         { orgId, actorId: req.user!.id, operation: "publish_task.create", key: idempotencyKey(req), body: b, status: 201 },
         async (tx) => {
-          const [e] = await tx`
+          const [e] = b.asset_id ? await tx`
+            SELECT NULL::uuid AS id, NULL::uuid AS clip_id, NULL::int AS revision, state FROM assets
+            WHERE organization_id = ${orgId} AND id = ${b.asset_id} AND deleted_at IS NULL
+              AND created_by = ${req.user!.id} AND mime_type = 'video/mp4' FOR SHARE` : await tx`
             SELECT e.id, e.clip_id, e.revision, e.state FROM exports e
             JOIN clips c ON c.organization_id = e.organization_id AND c.id = e.clip_id AND c.deleted_at IS NULL
-            WHERE e.organization_id = ${orgId} AND e.id = ${b.export_id} AND e.deleted_at IS NULL`;
-          if (!e) throw notFound("export");
-          if (e.state !== "READY") throw conflict("publish.export_not_ready", "Only a finished export can be published.");
+            WHERE e.organization_id = ${orgId} AND e.id = ${b.export_id!} AND e.deleted_at IS NULL`;
+          if (!e) throw notFound(b.asset_id ? "video" : "export");
+          if (e.state !== "READY") throw conflict("publish.export_not_ready", "Only a finished export or validated video can be published.");
           const [a] = await tx`SELECT status FROM social_accounts WHERE organization_id = ${orgId} AND id = ${b.account_id}`;
           if (!a) throw notFound("account");
           if (a.status !== "connected") throw conflict("publish.account_not_connected", "Reconnect this account first.");
           const [t] = await tx`
-            INSERT INTO publish_tasks (organization_id, export_id, clip_id, revision, account_id, metadata, state, created_by)
-            VALUES (${orgId}, ${e.id}, ${e.clip_id}, ${e.revision}, ${b.account_id},
+            INSERT INTO publish_tasks (organization_id, asset_id, export_id, clip_id, revision, account_id, metadata, state, created_by)
+            VALUES (${orgId}, ${b.asset_id ?? null}, ${e.id}, ${e.clip_id}, ${e.revision}, ${b.account_id},
                     ${tx.json({ title: b.title.trim(), description: (b.description ?? "").trim(), privacy: b.privacy })}, 'DRAFT', ${req.user!.id})
-            RETURNING id, state, export_id, revision, metadata`;
-          await audit(tx, orgId, req.user!.id, "publish.create", t!.id, { export_id: e.id, revision: e.revision });
+            RETURNING id, state, asset_id, export_id, revision, metadata`;
+          await audit(tx, orgId, req.user!.id, "publish.create", t!.id, { asset_id: b.asset_id ?? null, export_id: e.id, revision: e.revision });
           return t!;
         },
       );
@@ -293,6 +300,13 @@ export async function publishingRoutes(app: FastifyInstance, { sql, cfg }: Deps)
       }
       return sql.begin(async (tx) => {
         const t = await lockTask(tx, orgId, req.params.id);
+        if (t.asset_id) {
+          const [video] = await tx`SELECT retention_until FROM assets WHERE organization_id = ${orgId}
+            AND id = ${t.asset_id} AND deleted_at IS NULL AND state = 'READY' FOR SHARE`;
+          if (!video) throw notFound("video");
+          if (video.retention_until && new Date(video.retention_until) <= at)
+            throw invalid("schedule.expired", "Choose a time before the Studio video expires.");
+        }
         if (t.state !== "APPROVED") throw conflict("publish.state", `Approve the task before scheduling it (it is ${t.state}).`, { state: t.state });
         const [a] = await tx`SELECT status FROM social_accounts WHERE organization_id = ${orgId} AND id = ${t.account_id}`;
         if (a?.status !== "connected") throw conflict("publish.account_not_connected", "Reconnect this account first.");
